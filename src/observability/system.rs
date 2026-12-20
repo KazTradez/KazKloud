@@ -156,7 +156,11 @@ impl Sampler {
         let mut programs = BTreeMap::new();
         for (i, (program, ticks)) in used.into_iter().enumerate() {
             let name = if i < TOP_PROGRAMS {
-                program
+                if matches!(program.as_str(), "(exited)" | "(other)") {
+                    format!("program: {program}")
+                } else {
+                    program
+                }
             } else {
                 "(other)".into()
             };
@@ -395,6 +399,22 @@ fn cpu_minute_counts_ended_processes_once() {
     used.sort();
     assert_eq!(used, [("cargo".to_owned(), 40), ("claude".to_owned(), 10)]);
     assert_eq!(exited, 70);
+}
+
+#[test]
+fn cpu_minute_keeps_reserved_process_names_separate() {
+    let mut sampler = Sampler::default();
+    assert!(sampler.tally(Processes::new(), Some(0), true).is_none());
+    let now = Processes::from([
+        ((1, 1), ticks("(exited)", 10, 0)),
+        ((2, 2), ticks("(other)", 5, 0)),
+    ]);
+    let minute = sampler.tally(now, Some(350_000), true).unwrap();
+    assert_eq!(minute.total_ms, 350);
+    assert_eq!(minute.programs.get("program: (exited)"), Some(&100));
+    assert_eq!(minute.programs.get("program: (other)"), Some(&50));
+    assert_eq!(minute.programs.get("(exited)"), Some(&200));
+    assert_eq!(minute.programs.values().sum::<u64>(), minute.total_ms);
 }
 
 #[test]
