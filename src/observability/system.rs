@@ -92,10 +92,13 @@ impl Sampler {
         if let Some((usage, cpus)) = container_usage().zip(cgroup_cpus()) {
             let now = Instant::now();
             cpu_used_percent = self.container_cpu.and_then(|(old, at)| {
+                let delta = usage.checked_sub(old)?;
                 let wall = now.duration_since(at).as_micros() as f64 * cpus;
-                (wall > 0.0).then(|| usage.saturating_sub(old) as f64 * 100.0 / wall)
+                (wall > 0.0).then(|| delta as f64 * 100.0 / wall)
             });
             self.container_cpu = Some((usage, now));
+        } else {
+            self.container_cpu = None;
         }
         let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
         let mut memory_total_bytes = memory_field(&memory, "MemTotal:");
