@@ -269,6 +269,11 @@ function record(value: unknown, sessionId: string): SessionRecord {
   };
 }
 
+function checkAttachmentSize(kind: "image" | "file", size: number): void {
+  if (size > (kind === "image" ? 10 : 25) * 1024 * 1024)
+    throw new CloudroomError(rejectionMessages.attachment_too_large, 413, "attachment_too_large");
+}
+
 function requestId(value: string): string {
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(value)) {
     throw new CloudroomError(
@@ -715,7 +720,8 @@ export class CloudroomClient {
     signal?: AbortSignal,
   ): Promise<Acceptance> {
     requestId(id);
-    if (!Number.isSafeInteger(upload.length) || upload.length <= 0 || upload.length > 25 * 1024 * 1024) {
+    checkAttachmentSize(kind, upload.length);
+    if (!Number.isSafeInteger(upload.length) || upload.length <= 0) {
       throw new CloudroomError("Attachment exceeds the size limit");
     }
     const query = new URLSearchParams({ request_id: id, name, kind });
@@ -739,7 +745,7 @@ export class CloudroomClient {
     signal?: AbortSignal,
   ): Promise<Acceptance> {
     requestId(id);
-    if (bytes.length > 25 * 1024 * 1024) throw new CloudroomError("Attachment exceeds the size limit");
+    checkAttachmentSize(kind, bytes.length);
     let offset = 0;
     do {
       const part = bytes.subarray(offset, offset + UPLOAD_PART);

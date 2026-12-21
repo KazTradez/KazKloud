@@ -667,3 +667,30 @@ test("session list returns only documented summary fields and keeps total indepe
     await assert.rejects(client.listSessions(), /Invalid Cloudroom session count/);
   }
 });
+
+test("both attachment paths apply the per-kind ceiling before transfer", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({ session_id: "s1", receipt: {
+      request_id: "a1", command: "attach", state: "accepted", input: {},
+    }, saving: null }, { status: 202 });
+  });
+  const stream = () => new ReadableStream<Uint8Array>({ start(c) { c.close(); } });
+  for (const [kind, mib] of [["image", 10], ["file", 25]] as const) {
+    const max = mib * 1024 * 1024;
+    const before = calls;
+    const isTooLarge = (e: unknown) => e instanceof CloudroomError
+      && e.code === "attachment_too_large" && e.retryable === false;
+    await assert.rejects(client.attach("s1", "a1", "sample", kind,
+      { body: stream(), length: max + 1 }), isTooLarge);
+    await assert.rejects(client.attachInParts("s1", "a1", "sample", kind,
+      new Uint8Array(max + 1)), isTooLarge);
+    assert.equal(calls, before);
+    await client.attach("s1", "a1", "sample", kind, { body: stream(), length: max });
+    // The fake core already has a receipt for this request.
+    await client.attachInParts("s1", "a1", "sample", kind, new Uint8Array(max));
+    assert.equal(calls, before + 2);
+  }
+});
