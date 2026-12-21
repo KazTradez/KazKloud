@@ -28,9 +28,8 @@ impl Journal {
         Self::open_from(directory, 0)
     }
 
-    /// `known` is the last record a replay snapshot covers. Listing every record of a large journal is slow,
-    /// so a present `known` record skips the listing and only the records after it are counted.
-    pub fn open_from(directory: &Path, known: u64) -> io::Result<Self> {
+    /// A replay snapshot can skip decoding old records, not validating their sequence.
+    pub fn open_from(directory: &Path, _known: u64) -> io::Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -44,15 +43,7 @@ impl Journal {
             .open(directory.join("lock"))?;
         lock.try_lock()
             .map_err(|_| io::Error::other("state directory already in use"))?;
-        let last = if known > 0 && directory.join(record_name(known)).is_file() {
-            let mut last = known;
-            while directory.join(record_name(last + 1)).is_file() {
-                last += 1;
-            }
-            last
-        } else {
-            Self::count(directory)?
-        };
+        let last = Self::count(directory)?;
         let saved = match fs::read_to_string(directory.join("saved")) {
             Ok(value) => value
                 .parse()
@@ -90,9 +81,11 @@ impl Journal {
 
     /// Lists every record and checks they run from 1 without gaps.
     fn count(directory: &Path) -> io::Result<u64> {
-        let mut ids = Vec::new();
+        let mut count = 0_u64;
+        let mut largest = 0_u64;
         for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
+            let entry = entry?;
+            let path = entry.path();
             if path.extension().is_some_and(|e| e == "record") {
                 let id = path
                     .file_stem()
@@ -102,14 +95,19 @@ impl Journal {
                 if path.file_name().and_then(|s| s.to_str()) != Some(&record_name(id)) {
                     return Err(io::Error::other("noncanonical journal filename"));
                 }
-                ids.push(id);
+                if id == 0 || !entry.file_type()?.is_file() {
+                    return Err(io::Error::other("invalid journal record"));
+                }
+                count += 1;
+                largest = largest.max(id);
             }
         }
-        ids.sort_unstable();
-        if ids.iter().copied().ne(1..=ids.len() as u64) {
+        // Canonical filenames are unique. N distinct positive IDs with maximum N
+        // contain exactly 1..=N; no allocation or sorting is needed.
+        if largest != count {
             return Err(io::Error::other("journal has missing or duplicate records"));
         }
-        Ok(ids.len() as u64)
+        Ok(count)
     }
 
     pub fn append(&mut self, record: &[u8]) -> io::Result<u64> {

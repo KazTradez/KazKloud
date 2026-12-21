@@ -3,15 +3,22 @@ use std::{
     fs,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-struct Directory(PathBuf);
+// The killed-writer test spawns this test binary. Until exec closes inherited
+// descriptors, Linux can briefly keep another test's journal lock alive.
+struct Directory(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
 impl Directory {
     fn new() -> Self {
+        static FIXTURE: Mutex<()> = Mutex::new(());
+        let guard = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
             "cloudroom-journal-{}-{}-{}",
@@ -22,7 +29,7 @@ impl Directory {
                 .as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        Self(std::env::temp_dir().join(name))
+        Self(std::env::temp_dir().join(name), guard)
     }
 }
 impl Drop for Directory {
@@ -167,4 +174,40 @@ fn only_a_missing_or_acknowledged_marker_means_no_pending_upload() {
     let journal = Journal::open(&dir.0).unwrap();
     assert_eq!(journal.uploading(), None);
     assert_eq!(journal.last(), 3);
+}
+
+#[test]
+fn snapshot_cannot_mask_a_gap_before_or_after_its_cursor() {
+    for missing in [1_u64, 2, 4] {
+        let dir = Directory::new();
+        let mut journal = Journal::open(&dir.0).unwrap();
+        for id in 1_u64..=5 {
+            journal.append(&id.to_le_bytes()).unwrap();
+        }
+        drop(journal);
+        fs::remove_file(dir.0.join(format!("{missing:020}.record"))).unwrap();
+
+        assert!(Journal::open_from(&dir.0, 3).is_err());
+        assert_eq!(
+            fs::read(dir.0.join("00000000000000000005.record")).unwrap(),
+            5_u64.to_le_bytes()
+        );
+        assert!(!dir.0.join(format!("{missing:020}.record")).exists());
+    }
+}
+
+#[test]
+fn snapshot_cursors_allow_complete_records_but_not_directory_placeholders() {
+    let dir = Directory::new();
+    let mut journal = Journal::open(&dir.0).unwrap();
+    for id in 1_u64..=5 {
+        journal.append(&id.to_le_bytes()).unwrap();
+    }
+    drop(journal);
+    for cursor in [0, 2, 5, u64::MAX] {
+        let journal = Journal::open_from(&dir.0, cursor).unwrap();
+        assert_eq!(journal.last(), 5);
+    }
+    fs::create_dir(dir.0.join("00000000000000000006.record")).unwrap();
+    assert!(Journal::open_from(&dir.0, 5).is_err());
 }
