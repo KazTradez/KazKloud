@@ -63,10 +63,21 @@ impl Journal {
         if saved > last {
             return Err(io::Error::other("saved cursor exceeds journal"));
         }
-        let uploading = fs::read_to_string(directory.join("uploading"))
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|end| *end > saved && *end <= last);
+        // A marked batch may already have reached the receiver. Never widen it on
+        // restart just because its boundary could not be read or understood.
+        let uploading = match fs::read_to_string(directory.join("uploading")) {
+            Ok(value) => {
+                let end = value
+                    .parse::<u64>()
+                    .map_err(|_| io::Error::other("invalid upload cursor"))?;
+                if end == 0 || end > last {
+                    return Err(io::Error::other("upload cursor outside journal"));
+                }
+                (end > saved).then_some(end)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         Ok(Self {
             directory: directory.into(),
             next: last + 1,

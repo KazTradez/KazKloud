@@ -127,3 +127,44 @@ fn journal_survives_killed_writer() {
     assert_eq!(recovered.append(b"after recovery").unwrap(), 3);
     assert_eq!(recovered.read(1).unwrap(), b"saved fixture record");
 }
+
+#[test]
+fn invalid_upload_markers_do_not_reopen_as_fresh_batches() {
+    let dir = Directory::new();
+    let mut journal = Journal::open(&dir.0).unwrap();
+    journal.append(b"first").unwrap();
+    journal.begin_upload(1).unwrap();
+    journal.append(b"later").unwrap();
+    drop(journal);
+    let marker = dir.0.join("uploading");
+    for bytes in [b"broken".as_slice(), b"0", b"3", &[0xff]] {
+        fs::write(&marker, bytes).unwrap();
+        assert!(Journal::open(&dir.0).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+    }
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(Journal::open(&dir.0).is_err());
+    assert!(marker.is_dir());
+}
+
+#[test]
+fn only_a_missing_or_acknowledged_marker_means_no_pending_upload() {
+    let dir = Directory::new();
+    let mut journal = Journal::open(&dir.0).unwrap();
+    journal.append(b"first").unwrap();
+    journal.append(b"second").unwrap();
+    drop(journal);
+    let mut journal = Journal::open(&dir.0).unwrap();
+    assert_eq!(journal.uploading(), None);
+    journal.begin_upload(1).unwrap();
+    journal.append(b"later").unwrap();
+    drop(journal);
+    let mut journal = Journal::open(&dir.0).unwrap();
+    assert_eq!(journal.uploading(), Some(1));
+    journal.acknowledge(1).unwrap();
+    drop(journal);
+    let journal = Journal::open(&dir.0).unwrap();
+    assert_eq!(journal.uploading(), None);
+    assert_eq!(journal.last(), 3);
+}
