@@ -245,6 +245,7 @@ function receipt(value: unknown): Receipt {
     command: text(item.command),
     state: text(item.state),
     input: json(item.input),
+    ...(item.error === undefined ? {} : { error: text(item.error) }),
     ...(item.model === undefined ? {} : { model: text(item.model) }),
     ...(item.provider === undefined ? {} : { provider: text(item.provider) }),
     ...(item.workspace === undefined || item.workspace === null

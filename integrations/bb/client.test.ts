@@ -724,3 +724,17 @@ test("chunked uploads continue only after compatible cumulative progress or a ma
   assert.equal((await send()).receipt.command, "attach");
   assert.deepEqual(offsets, [0]);
 });
+
+test("session snapshots retain the core's recorded reason for a failed receipt", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  const row = { request_id: "r1", command: "prompt", state: "failed", input: {} };
+  let detail: Record<string, unknown> = { error: "Practice runner stopped", internal_note: "not part of receipt" };
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    session: { ...snapshot(0).session, receipts: { r1: { ...row, ...detail } } },
+  }));
+  assert.deepEqual((await client.session("s1")).receipts.r1, { ...row, error: "Practice runner stopped" });
+  detail = {};
+  assert.deepEqual((await client.session("s1")).receipts.r1, row);
+  detail = { error: { message: "not the core schema" } };
+  await assert.rejects(client.session("s1"), /Invalid Cloudroom response/);
+});
