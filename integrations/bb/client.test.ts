@@ -6,7 +6,7 @@ import {
 } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
-import { CloudroomClient, CloudroomConnectionError, CloudroomError } from "./client.ts";
+import { CloudroomClient, CloudroomConnectionError, CloudroomError, UPLOAD_PART } from "./client.ts";
 
 async function fixture(
   handler: (
@@ -693,4 +693,34 @@ test("both attachment paths apply the per-kind ceiling before transfer", async (
     await client.attachInParts("s1", "a1", "sample", kind, new Uint8Array(max));
     assert.equal(calls, before + 2);
   }
+});
+
+test("chunked uploads continue only after compatible cumulative progress or a matching receipt", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  const data = new Uint8Array(2 * UPLOAD_PART + 1);
+  const saved = { session_id: "s1", receipt: { command: "attach",
+    request_id: "a1", state: "accepted", input: {} }, saving: null };
+  let responses: unknown[] = [];
+  const offsets: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL | string) => {
+    offsets.push(Number(new URL(url).searchParams.get("offset")));
+    return Response.json(responses.shift(), { status: 202 });
+  });
+  const send = () => client.attachInParts("s1", "a1", "sample", "file", data);
+  for (const received of [undefined, 0, UPLOAD_PART - 1, String(UPLOAD_PART), UPLOAD_PART + 0.5, data.length, data.length + 1]) {
+    offsets.length = 0;
+    responses = [{ received }, saved];
+    await assert.rejects(send(), /Invalid Cloudroom attachment progress/);
+    assert.deepEqual(offsets, [0]);
+  }
+  for (const first of [UPLOAD_PART, 2 * UPLOAD_PART]) {
+    offsets.length = 0;
+    responses = [{ received: first }, { received: 2 * UPLOAD_PART }, saved];
+    assert.equal((await send()).receipt.request_id, "a1");
+    assert.deepEqual(offsets, [0, UPLOAD_PART, 2 * UPLOAD_PART]);
+  }
+  offsets.length = 0;
+  responses = [saved];
+  assert.equal((await send()).receipt.command, "attach");
+  assert.deepEqual(offsets, [0]);
 });

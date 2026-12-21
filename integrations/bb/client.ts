@@ -755,6 +755,14 @@ export class CloudroomClient {
       });
       if (value.receipt !== undefined) return attachAcceptance(value, sessionId, id);
       offset += part.length;
+      if (offset < bytes.length) {
+        // A retried part can report progress from later parts already stored by core.
+        const received = value.received;
+        if (typeof received !== "number" || !Number.isSafeInteger(received)
+            || received < offset || received >= bytes.length) {
+          throw new CloudroomError("Invalid Cloudroom attachment progress");
+        }
+      }
     } while (offset < bytes.length);
     throw new CloudroomError("Cloudroom did not save the attachment");
   }
