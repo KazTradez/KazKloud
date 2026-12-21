@@ -131,19 +131,30 @@ def cores(config):
     connection = private_json(config['connectionFile'])
     found = [Core(config)] if connection.get('url') else []
     account, token = (connection.get('account') or {}).get('id'), connection.get('sandboxToken')
-    if not account or not token:
+    try:
+        origin = website(config, connection) if account and token else None
+    except ValueError:
+        origin = None
+    if not origin:
+        with AWAKE['lock']:
+            AWAKE.update(key=None, list=[])
         return found
+    scope = (origin, account, token)
     woke = Path(config['connectionFile']).parent / 'cloudroom-preview' / 'woke'
     with AWAKE['lock']:
         nudged = False
         with contextlib.suppress(OSError):
             nudged = woke.stat().st_mtime > AWAKE['checked']
-        if AWAKE['key'] != (account, token) or nudged or time.monotonic() - AWAKE['at'] > AWAKE_SECONDS:
-            AWAKE.update(at=time.monotonic(), checked=time.time(), key=(account, token))
+        changed = AWAKE['key'] != scope
+        if changed:
+            # Offline fallback belongs only to the same discovery service and login.
+            AWAKE.update(key=scope, list=[])
+        if changed or nudged or time.monotonic() - AWAKE['at'] > AWAKE_SECONDS:
+            AWAKE.update(at=time.monotonic(), checked=time.time())
             try:
                 uuid.UUID(account)
                 credential = base64.b64encode((account + ':' + token).encode()).decode()
-                listed = control(website(config, connection) + '/api/desktop/sandboxes', {'action': 'awake'}, 'POST', {'Authorization': 'Basic ' + credential})
+                listed = control(origin + '/api/desktop/sandboxes', {'action': 'awake'}, 'POST', {'Authorization': 'Basic ' + credential})
                 AWAKE['list'] = [(entry['origin'], entry['token'], entry.get('thread')) for entry in listed['sandboxes']]
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # Keep the last list; sandboxes are asked again shortly.

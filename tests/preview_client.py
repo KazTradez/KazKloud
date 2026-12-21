@@ -11,6 +11,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('preview', Path(__file__).parents[1] / 'src/preview/client.py')
 preview = importlib.util.module_from_spec(spec)
@@ -52,6 +53,37 @@ class App(BaseHTTPRequestHandler):
 
 class UnixServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_offline_fallback_is_scoped_to_the_same_discovery_context(self):
+        config = {'connectionFile': '/nonexistent-fixture/connection'}
+        entry = {'origin': 'https://preview.invalid', 'token': 'example', 'thread': 'first'}
+        first = '00000000-0000-0000-0000-000000000001'
+        second = '00000000-0000-0000-0000-000000000002'
+        for change in ['same', 'account', 'token', 'service', 'logout', 'untrusted-service']:
+            with self.subTest(change=change):
+                connection = {'account': {'id': first}, 'sandboxToken': 'test'}
+                cfg = dict(config)
+                cache = {'at': 0, 'checked': 0, 'key': None, 'list': [], 'lock': threading.Lock()}
+                with (patch.object(preview, 'private_json', return_value=connection),
+                      patch.object(preview, 'AWAKE', cache),
+                      patch.object(preview, 'control', side_effect=[{'sandboxes': [entry]}, OSError('offline')]),
+                      patch.object(preview.time, 'monotonic', side_effect=[100, 200, 200])):
+                    self.assertEqual([c.thread for c in preview.cores(cfg)], ['first'])
+                    if change == 'account':
+                        connection['account']['id'] = second
+                    elif change == 'token':
+                        connection['sandboxToken'] = 'rotated'
+                    elif change == 'service':
+                        cfg['website'] = connection['websiteUrl'] = 'https://fixture.invalid'
+                    elif change == 'logout':
+                        connection.pop('sandboxToken')
+                    elif change == 'untrusted-service':
+                        connection['websiteUrl'] = 'https://fixture.invalid'
+                    self.assertEqual([c.thread for c in preview.cores(cfg)], ['first'] if change == 'same' else [])
+                    if change != 'same':
+                        self.assertFalse(cache['list'])
 
 
 class PreviewTests(unittest.TestCase):
