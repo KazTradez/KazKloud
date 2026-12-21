@@ -808,10 +808,12 @@ export class CloudroomClient {
       last_sequence: sequence(value.last_sequence),
       queue: value.queue.map(text),
       receipts: Object.fromEntries(
-        Object.entries(object(value.receipts)).map(([id, item]) => [
-          id,
-          receipt(item),
-        ]),
+        Object.entries(object(value.receipts)).map(([id, item]) => {
+          const parsed = receipt(item);
+          if (parsed.request_id !== id)
+            throw new CloudroomError("Cloudroom receipt does not match its request ID");
+          return [id, parsed];
+        }),
       ),
     };
   }

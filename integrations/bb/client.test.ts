@@ -629,3 +629,17 @@ test("reads core status without exposing private fields as client configuration"
   assert.equal(state.receipts.p2.state, "accepted");
   assert.deepEqual(state.queue, ["p2"]);
 });
+
+test("session receipts preserve matching request IDs and reject mismatched keys", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  const row = { request_id: "first", command: "enqueue", state: "queued", input: {} };
+  let rows: Record<string, typeof row> = {};
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    session: { ...snapshot(0).session, receipts: rows },
+  }));
+  assert.deepEqual((await client.session("s1")).receipts, {});
+  rows = { first: row };
+  assert.deepEqual((await client.session("s1")).receipts.first, row);
+  rows = { second: row };
+  await assert.rejects(client.session("s1"), /receipt does not match its request ID/);
+});
