@@ -643,3 +643,27 @@ test("session receipts preserve matching request IDs and reject mismatched keys"
   rows = { second: row };
   await assert.rejects(client.session("s1"), /receipt does not match its request ID/);
 });
+
+test("session list returns only documented summary fields and keeps total independent of the page", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  const simple = { session_id: "s1", harness: "hermes", model: null, provider: null, state: "idle",
+    workspace: null, parent_session: null, current_request: null, queued: 0, last_sequence: 0, last_activity_ms: null };
+  const active = { ...simple, session_id: "s2", harness: "codex", model: "fixture", state: "working",
+    workspace: { id: "w", path: "/fixture", parent: "p" }, parent_session: "s1",
+    current_request: "r", queued: 2, last_sequence: 6, last_activity_ms: 800 };
+  let response: unknown = { total: 0, sessions: [] };
+  t.mock.method(globalThis, "fetch", async () => Response.json(response));
+  assert.deepEqual(await client.listSessions(), response);
+  response = { total: 1020, sessions: [{ ...active, history: "not-summary",
+    workspace: { ...active.workspace, extra: "not-summary" } }, simple] };
+  assert.deepEqual(await client.listSessions(), { total: 1020, sessions: [active, simple] });
+  for (const invalid of [{ queued: -1 }, { last_sequence: "6" }, { last_activity_ms: 1.5 },
+    { state: undefined }, { workspace: { id: "w" } }, { harness: "unknown" }, { parent_session: {} }]) {
+    response = { total: 1, sessions: [{ ...active, ...invalid }] };
+    await assert.rejects(client.listSessions(), CloudroomError);
+  }
+  for (const invalid of [{ total: 0, sessions: [simple] }, { total: 1001, sessions: Array(1001).fill(simple) }]) {
+    response = invalid;
+    await assert.rejects(client.listSessions(), /Invalid Cloudroom session count/);
+  }
+});

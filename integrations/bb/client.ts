@@ -218,6 +218,26 @@ function attachAcceptance(value: Record<string, unknown>, sessionId: string, id:
   return accepted;
 }
 
+function sessionSummary(value: unknown): SessionSummary {
+  const row = object(value);
+  const harness = row.harness;
+  if (harness !== "codex" && harness !== "pi" && harness !== "cursor" && harness !== "claude-code" && harness !== "fx" && harness !== "opencode" && harness !== "hermes")
+    throw new CloudroomError("Unsupported Cloudroom session harness");
+  const nullableText = (v: unknown) => v === null ? null : text(v);
+  const workspace = row.workspace === null ? null : object(row.workspace);
+  return {
+    session_id: text(row.session_id), harness, model: nullableText(row.model),
+    provider: nullableText(row.provider), state: text(row.state),
+    workspace: workspace === null ? null : {
+      id: text(workspace.id), path: text(workspace.path),
+      ...(workspace.parent === undefined ? {} : { parent: text(workspace.parent) }),
+    },
+    parent_session: nullableText(row.parent_session), current_request: nullableText(row.current_request),
+    queued: sequence(row.queued), last_sequence: sequence(row.last_sequence),
+    last_activity_ms: row.last_activity_ms === null ? null : sequence(row.last_activity_ms),
+  };
+}
+
 function receipt(value: unknown): Receipt {
   const item = object(value);
   return {
@@ -512,7 +532,10 @@ export class CloudroomClient {
   async listSessions(signal?: AbortSignal): Promise<{ total: number; sessions: SessionSummary[] }> {
     const value = await this.#json("/v1/sessions", undefined, signal);
     if (!Array.isArray(value.sessions)) throw new CloudroomError("Invalid Cloudroom session list");
-    return { total: sequence(value.total), sessions: value.sessions.map(item => object(item) as SessionSummary) };
+    const total = sequence(value.total);
+    if (value.sessions.length > Math.min(1000, total))
+      throw new CloudroomError("Invalid Cloudroom session count");
+    return { total, sessions: value.sessions.map(sessionSummary) };
   }
   async codexAuth(action?: "login" | "cancel", id?: string, signal?: AbortSignal): Promise<CodexAuthStatus> {
     const value = await this.#json(`/v1/accounts/codex${action ? `/${action}` : ""}`, action ? { request_id: requestId(id ?? "") } : undefined, signal);
