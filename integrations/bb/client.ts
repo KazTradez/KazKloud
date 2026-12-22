@@ -238,6 +238,38 @@ function sessionSummary(value: unknown): SessionSummary {
   };
 }
 
+// Shared by all five routes backed by the core's transfer_view. Never turn an
+// unrelated or internally inconsistent snapshot into authority to resume a transfer.
+function teleportView(value: Record<string, unknown>, id: string, expectedFiles?: number): TeleportStatus {
+  const phase = value.phase;
+  if (value.request_id !== id) throw new CloudroomError("Cloudroom transfer mismatch");
+  if (phase !== "uploading" && phase !== "running" && phase !== "complete" && phase !== "cancelled")
+    throw new CloudroomError("Invalid Cloudroom transfer phase");
+  const session = value.session_id === null ? null : text(value.session_id);
+  const started = phase === "running" || phase === "complete";
+  if ((started ? !session : session !== null) || typeof value.output_started !== "boolean" ||
+      (!started && value.output_started) || (phase === "complete" && !value.output_started))
+    throw new CloudroomError("Invalid Cloudroom transfer state");
+  if (!Array.isArray(value.files) || !value.files.length ||
+      (expectedFiles !== undefined && value.files.length !== expectedFiles))
+    throw new CloudroomError("Invalid Cloudroom transfer files");
+  const files = value.files.map((entry: unknown, index: number) => {
+    const file = object(entry);
+    if (file.index !== index || typeof file.complete !== "boolean" ||
+        (file.complete ? typeof file.path !== "string" || !file.path : file.path !== null) ||
+        (phase === "complete" && !file.complete))
+      throw new CloudroomError("Invalid Cloudroom transfer file");
+    return { index, offset: sequence(file.offset), complete: file.complete, path: file.path === null ? null : text(file.path) };
+  });
+  const nullableText = (v: unknown) => v === null ? null : text(v);
+  return {
+    request_id: id, session_id: session, phase, output_started: value.output_started,
+    error: nullableText(value.error),
+    ...(value.error_detail === undefined ? {} : { error_detail: nullableText(value.error_detail) }),
+    workspace: text(value.workspace), files,
+  };
+}
+
 function receipt(value: unknown): Receipt {
   const item = object(value);
   return {
@@ -336,7 +368,9 @@ export class CloudroomClient {
   }
 
   async prepareTeleport(manifest: TeleportManifest): Promise<TeleportStatus> {
-    return await this.#json("/v1/teleports", manifest) as unknown as TeleportStatus;
+    const id = manifest.request_id;
+    const fileCount = manifest.files.length;
+    return teleportView(await this.#json("/v1/teleports", manifest), id, fileCount);
   }
   /** Ask the VM to run the same Claude Code version as this Mac (ADR 0133). It switches only while no Claude session runs. */
   async matchClaudeVersion(version: string): Promise<{ state: "current" | "updating" | "waiting" | "failed"; installed?: string; target: string; error?: string | null }> {
@@ -347,18 +381,21 @@ export class CloudroomClient {
     return await this.#json("/v1/teleports/check", check, signal, undefined, 120_000) as unknown as TeleportCheckResult;
   }
   async teleportStatus(id: string): Promise<TeleportStatus> {
-    return await this.#json(`/v1/teleports/${encodeURIComponent(id)}`) as unknown as TeleportStatus;
+    return teleportView(await this.#json(`/v1/teleports/${encodeURIComponent(id)}`), id);
   }
   async activateTeleport(id: string, retryRequestId?: string): Promise<TeleportStatus> {
-    return await this.#json(`/v1/teleports/${encodeURIComponent(id)}/activate`, retryRequestId ? { retry_request_id: retryRequestId } : {}) as unknown as TeleportStatus;
+    return teleportView(await this.#json(`/v1/teleports/${encodeURIComponent(id)}/activate`, retryRequestId ? { retry_request_id: retryRequestId } : {}), id);
   }
   async cancelTeleport(id: string): Promise<TeleportStatus> {
-    return await this.#json(`/v1/teleports/${encodeURIComponent(id)}/cancel`, {}) as unknown as TeleportStatus;
+    return teleportView(await this.#json(`/v1/teleports/${encodeURIComponent(id)}/cancel`, {}), id);
   }
   async uploadTeleport(id: string, index: number, offset: number, sha256: string, bytes: Uint8Array, size?: number): Promise<TeleportStatus> {
-    return await this.#json(`/v1/teleports/${encodeURIComponent(id)}/files/${index}?offset=${offset}&sha256=${encodeURIComponent(sha256)}${size === undefined ? "" : `&size=${size}`}`, undefined, undefined, {
+    const status = teleportView(await this.#json(`/v1/teleports/${encodeURIComponent(id)}/files/${index}?offset=${offset}&sha256=${encodeURIComponent(sha256)}${size === undefined ? "" : `&size=${size}`}`, undefined, undefined, {
       body: new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }), length: bytes.length, contentType: "application/octet-stream",
-    }) as unknown as TeleportStatus;
+    }), id);
+    const file = status.files[index];
+    if (!file || file.offset < offset + bytes.byteLength) throw new CloudroomError("Cloudroom did not confirm transfer progress");
+    return status;
   }
 
   /** Runs a shell command on the VM as its agent account (ADR 0113). No timeout: the caller decides.

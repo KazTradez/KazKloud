@@ -738,3 +738,74 @@ test("session snapshots retain the core's recorded reason for a failed receipt",
   detail = { error: { message: "not the core schema" } };
   await assert.rejects(client.session("s1"), /Invalid Cloudroom response/);
 });
+
+test("every transfer operation rejects another transfer's snapshot without retrying", async (t) => {
+  const view = {
+    request_id: "other", session_id: "other-session", phase: "complete", output_started: true,
+    error: null, workspace: "/fixture", files: [{ index: 0, offset: 2, complete: true, path: "/fixture/history" }],
+  };
+  const service = await fixture((req, res) => sendJson(res, view, req.method === "GET" ? 200 : 202));
+  t.after(() => service.close());
+  const manifest = {
+    request_id: "wanted", harness: "codex" as const, native_id: "fixture", model: "fixture",
+    provider: null, reasoning: null, workspace: "demo", workspace_name: "demo", handoff: "fixture", queued: [],
+    files: [{ path: "history", size: 2, sha256: "0".repeat(64), kind: "native" as const, executable: false }],
+  };
+  const calls = [
+    () => service.client.prepareTeleport(manifest), () => service.client.teleportStatus("wanted"),
+    () => service.client.activateTeleport("wanted", "retry-id"), () => service.client.cancelTeleport("wanted"),
+    () => service.client.uploadTeleport("wanted", 0, 0, "0".repeat(64), new TextEncoder().encode("{}")),
+  ];
+  for (const call of calls) await assert.rejects(call, /transfer mismatch/);
+  assert.equal(service.requests.length, calls.length);
+  Object.assign(view, { request_id: "wanted" });
+  for (const call of calls) assert.deepEqual(await call(), view);
+});
+
+test("transfer status reports resumable progress, diagnostics and genuine completion only", async (t) => {
+  const partial = { index: 0, offset: 2, complete: false, path: null };
+  const saved = { index: 0, offset: 3, complete: true, path: "/fixture/installed" };
+  const base = { request_id: "wanted", phase: "uploading", session_id: null, output_started: false,
+    files: [partial], error: null, workspace: "/fixture" };
+  let view: unknown = base;
+  const service = await fixture((req, res) => sendJson(res, view, req.method === "GET" ? 200 : 202));
+  t.after(() => service.close());
+  const read = () => service.client.teleportStatus("wanted");
+  const running = { ...base, phase: "running", session_id: "s1", error: "paused_before_output", error_detail: "fixture reason" };
+  for (const valid of [base, { ...base, phase: "cancelled" }, running, { ...running, phase: "complete", output_started: true, error: null, files: [saved] }]) {
+    view = valid; assert.deepEqual(await read(), valid);
+  }
+  for (const invalid of [
+    { ...base, phase: "done" }, { ...base, files: [] }, { ...base, files: [partial, partial] },
+    { ...base, files: [{ ...partial, offset: -1 }] }, { ...base, files: [{ ...partial, offset: 1.5 }] },
+    { ...base, files: [{ ...partial, complete: true }] }, { ...base, phase: "running" },
+    { ...base, session_id: "s1" }, { ...base, output_started: true },
+    { ...running, phase: "complete", output_started: false, files: [saved] },
+    { ...running, phase: "complete", output_started: true }, { ...base, error: {} }, { ...running, error_detail: 7 },
+  ]) { view = invalid; await assert.rejects(read, CloudroomError); }
+  view = base;
+  await assert.rejects(service.client.uploadTeleport("wanted", 0, 2, "0".repeat(64), new TextEncoder().encode("{}")), /confirm transfer progress/);
+  await assert.rejects(service.client.uploadTeleport("wanted", 1, 0, "0".repeat(64), new TextEncoder().encode("{}")), /confirm transfer progress/);
+});
+
+test("prepare binds the reply to the manifest actually sent, including its file count", async (t) => {
+  const file = { path: "history", size: 2, sha256: "0".repeat(64), kind: "native" as const, executable: false };
+  const manifest = {
+    request_id: "original", harness: "codex" as const, native_id: "fixture", model: "fixture", provider: null,
+    reasoning: null, workspace: "demo", workspace_name: "demo", handoff: "fixture", queued: [], files: [file],
+  };
+  let omit = false;
+  const service = await fixture((_req, res, body) => sendJson(res, {
+    request_id: body.request_id, phase: "uploading", session_id: null, output_started: false,
+    error: null, workspace: "/fixture", files: omit ? [] : [{ index: 0, offset: 0, complete: false, path: null }],
+  }, 202));
+  t.after(() => service.close());
+  const pending = service.client.prepareTeleport(manifest);
+  manifest.request_id = "subsequent";
+  manifest.files.push({ ...file, path: "another" });
+  assert.equal((await pending).request_id, "original");
+  // A well-formed but short report cannot silently drop the second file.
+  await assert.rejects(service.client.prepareTeleport(manifest), /transfer files/);
+  omit = true;
+  await assert.rejects(service.client.prepareTeleport(manifest), /transfer files/);
+});
