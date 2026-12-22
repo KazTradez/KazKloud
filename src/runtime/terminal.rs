@@ -117,6 +117,19 @@ fn open_pty() -> io::Result<(File, File)> {
     Ok((master, open(&path)?))
 }
 
+/// Keep ownership concrete: the private PTY master is never closed or replaced
+/// through a raw descriptor while the Tokio registration is alive.
+fn register_master(master: File) -> io::Result<AsyncFd<File>> {
+    let fd = master.as_raw_fd();
+    let flags = unsafe { fcntl(fd, 3, 0) }; // F_GETFL
+    if flags < 0 || unsafe { fcntl(fd, 4, flags | sys::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: File owns this open descriptor; it is moved into AsyncFd below.
+    // Terminal exposes no mutable access to the File or its raw descriptor.
+    unsafe { AsyncFd::register(master) }.map_err(Into::into)
+}
+
 fn set_size(pty: &impl AsRawFd, cols: u16, rows: u16) -> io::Result<()> {
     let size = WindowSize {
         rows: rows.max(1),
@@ -181,6 +194,8 @@ impl Terminal {
     ) -> io::Result<(Self, tokio::process::Child)> {
         let (master, slave) = open_pty()?;
         set_size(&master, cols, rows)?;
+        // Finish every fallible descriptor setup step before starting a child.
+        let pty = register_master(master)?;
         let shell = ["/bin/bash", "/bin/sh"]
             .into_iter()
             .find(|shell| Path::new(shell).exists())
@@ -224,16 +239,11 @@ impl Terminal {
         let child = process.spawn()?;
         // Closes this side's copies of the shell's terminal, so reading ends when the shell's processes do.
         drop(process);
-        let fd = master.as_raw_fd();
-        let flags = unsafe { fcntl(fd, 3, 0) }; // F_GETFL
-        if flags < 0 || unsafe { fcntl(fd, 4, flags | sys::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("the shell has no process ID"))?;
         let terminal = Self {
-            pty: AsyncFd::new(master)?,
+            pty,
             pid,
             shell,
             cwd,
@@ -584,4 +594,44 @@ async fn close(
 ) -> Json<Value> {
     manager.terminals.close(&id);
     Json(json!({"closed":true}))
+}
+
+#[cfg(test)]
+mod master_registration_tests {
+    use super::*;
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+    #[tokio::test]
+    async fn registered_owned_master_observes_only_the_fixture_peer() {
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        let master = File::from(OwnedFd::from(socket));
+        let fd = master.as_raw_fd();
+        let registered = register_master(master).unwrap();
+        assert_eq!(registered.get_ref().as_raw_fd(), fd);
+        let flags = unsafe { fcntl(fd, 3, 0) };
+        assert!(flags >= 0 && flags & sys::O_NONBLOCK != 0);
+        peer.write_all(b"x").unwrap();
+        let mut byte = [0; 1];
+        let mut ready = tokio::time::timeout(Duration::from_secs(2), registered.readable())
+            .await
+            .unwrap()
+            .unwrap();
+        ready
+            .try_io(|inner| inner.get_ref().read_exact(&mut byte))
+            .unwrap()
+            .unwrap();
+        assert_eq!(byte, *b"x");
+        drop(ready);
+        drop(registered);
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(peer.read(&mut byte).unwrap(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unregistrable_master_errors_before_a_child_is_needed() {
+        // A read-only regular file cannot be registered with Linux epoll.
+        let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        assert!(register_master(file).is_err());
+    }
 }
