@@ -742,15 +742,16 @@ class MacJobs:
 def run(folder):
     tunnels = {}
     ports_file = folder / 'ports.json'
-    ports = private_json(ports_file) if ports_file.exists() else {}
     prepare_due, refresh, authenticated, delay = 0, True, 0, 2
     denied, credential = None, None
     def stop(*_):
         raise KeyboardInterrupt()
-    signal.signal(signal.SIGTERM, stop)
-    threading.Thread(target=MacJobs(folder).serve, daemon=True).start()
     with (folder / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A second foreground or supervised helper must not start a second job listener.
+        ports = private_json(ports_file) if ports_file.exists() else {}
+        signal.signal(signal.SIGTERM, stop)
+        threading.Thread(target=MacJobs(folder).serve, daemon=True).start()
         try:
             while True:
                 try:

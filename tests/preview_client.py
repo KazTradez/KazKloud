@@ -86,6 +86,45 @@ class DiscoveryTests(unittest.TestCase):
                         self.assertFalse(cache['list'])
 
 
+class HelperOwnershipTests(unittest.TestCase):
+    def test_second_helper_does_not_read_ports_or_start_jobs(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / 'ports.json').write_text('{}')
+            with ((folder / 'lock').open('a') as owner,
+                  patch.object(preview, 'private_json') as read,
+                  patch.object(preview.signal, 'signal') as signal,
+                  patch.object(preview, 'MacJobs') as jobs,
+                  patch.object(preview.threading, 'Thread') as worker):
+                preview.fcntl.flock(owner, preview.fcntl.LOCK_EX | preview.fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    preview.run(folder)
+                worker.assert_not_called()
+                jobs.assert_not_called()
+                signal.assert_not_called()
+                read.assert_not_called()
+
+    def test_worker_starts_only_while_owning_the_lock(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            def confirm_owner():
+                with (folder / 'lock').open('a') as probe:
+                    with self.assertRaises(BlockingIOError):
+                        preview.fcntl.flock(probe, preview.fcntl.LOCK_EX | preview.fcntl.LOCK_NB)
+            with (patch.object(preview, 'private_json', side_effect=KeyboardInterrupt),
+                  patch.object(preview.signal, 'signal'),
+                  patch.object(preview, 'MacJobs') as jobs,
+                  patch.object(preview.threading, 'Thread') as worker):
+                worker.return_value.start.side_effect = confirm_owner
+                preview.run(folder)
+                jobs.assert_called_once_with(folder)
+                worker.assert_called_once_with(target=jobs.return_value.serve, daemon=True)
+                worker.return_value.start.assert_called_once_with()
+            # A clean stop must leave the file lock available for the replacement.
+            with (folder / 'lock').open('a') as replacement:
+                preview.fcntl.flock(replacement, preview.fcntl.LOCK_EX | preview.fcntl.LOCK_NB)
+
+
 class PreviewTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='cr-preview-', dir='/tmp')
