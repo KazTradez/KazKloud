@@ -147,7 +147,8 @@ def restore(root, cwd=None):
             metadata['cwd'] = cwd
             (target / 'meta.json').write_text(json.dumps(metadata))
         if (target / 'store.db').exists():
-            with sqlite3.connect(f'file:{target / "store.db"}?mode=ro', uri=True) as database:
+            # A filesystem path is not URI syntax: preserve literal ?, # and % in the root.
+            with sqlite3.connect((target / 'store.db').as_uri() + '?mode=ro', uri=True) as database:
                 database.execute('PRAGMA trusted_schema=OFF')
                 if database.execute('PRAGMA quick_check').fetchone() != ('ok',):
                     raise ValueError('invalid restored database')

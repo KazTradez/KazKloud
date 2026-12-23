@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -31,6 +33,56 @@ def cursor():
         (home / 'connected').touch()
         return 0
     raise AssertionError('Unexpected Cursor invocation')
+
+
+class CursorSnapshotRestore(unittest.TestCase):
+    """Round-trip an actual synthetic SQLite snapshot; never start a harness or service."""
+    helper = Path(__file__).resolve().parents[1] / 'src/runtime/cursor-history.py'
+    session = '11111111-1111-4111-8111-111111111111'
+
+    def check_root(self, name):
+        with tempfile.TemporaryDirectory(prefix='cursor-native-fixture-') as temporary:
+            root = Path(temporary)
+            source = root / 'source' / self.session
+            source.mkdir(parents=True)
+            (source / 'meta.json').write_text(json.dumps({'schemaVersion': 1, 'cwd': '/fixture'}))
+            db = sqlite3.connect(source / 'store.db')
+            try:
+                db.execute('CREATE TABLE messages (text TEXT)')
+                db.execute('INSERT INTO messages VALUES (?)', ('fixture-only',))
+                db.commit()
+            finally:
+                db.close()
+            capture = subprocess.run(
+                [sys.executable, self.helper, 'capture', source.parent, self.session],
+                capture_output=True, text=True, check=True, timeout=10)
+            records = ''.join(json.loads(line)['record'] + '\n' for line in capture.stdout.splitlines())
+            destination = root / name
+            destination.mkdir()
+            entries_before = set(root.iterdir())
+            restored = subprocess.run([sys.executable, self.helper, 'restore', destination],
+                                      input=records, capture_output=True, text=True, timeout=10)
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            self.assertEqual(set(root.iterdir()), entries_before)
+            actual = destination / self.session
+            self.assertEqual(Path(json.loads(restored.stdout)['path']), actual)
+            db = sqlite3.connect((actual / 'store.db').as_uri() + '?mode=ro', uri=True)
+            try:
+                self.assertEqual(db.execute('SELECT text FROM messages').fetchall(), [('fixture-only',)])
+            finally:
+                db.close()
+
+    def test_plain_restore(self):
+        self.check_root('plain home')
+
+    def test_literal_question_mark_in_root(self):
+        self.check_root('home?archive')
+
+    def test_literal_fragment_in_root(self):
+        self.check_root('home#archive')
+
+    def test_literal_percent_escape_in_root(self):
+        self.check_root('home%20archive')
 
 
 class CursorAccounts(unittest.TestCase):
