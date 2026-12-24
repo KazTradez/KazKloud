@@ -19,8 +19,10 @@ import select
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -29,21 +31,47 @@ import urllib.request
 import uuid
 
 
+PRIVATE_JSON_LIMIT = 1024 * 1024
+
+
 def private_json(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd) as file:
-        info = os.fstat(file.fileno())
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError('Preview configuration must be private and owned by this user')
-        return json.load(file)
+    # Open without waiting on a FIFO, then check the same descriptor whose
+    # contents will be parsed. These tiny configuration files must be objects.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('Preview configuration must be a private regular file owned by this user')
+        if info.st_size > PRIVATE_JSON_LIMIT:
+            raise ValueError('Preview configuration is too large')
+        with os.fdopen(fd, 'rb', closefd=False) as file:
+            raw = file.read(PRIVATE_JSON_LIMIT + 1)
+        if len(raw) > PRIVATE_JSON_LIMIT:
+            raise ValueError('Preview configuration is too large')
+        value = json.loads(raw.decode('utf-8'))
+        if not isinstance(value, dict):
+            raise ValueError('Preview configuration must be a JSON object')
+        return value
+    finally:
+        os.close(fd)
 
 
 def save(path, value):
-    temporary = path.with_suffix('.pending')
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as file:
-        json.dump(value, file); file.flush(); os.fsync(file.fileno())
-    temporary.replace(path)
+    path = Path(path)
+    if not isinstance(value, dict):
+        raise ValueError('Preview configuration must be a JSON object')
+    data = json.dumps(value).encode('utf-8')
+    if len(data) > PRIVATE_JSON_LIMIT:
+        raise ValueError('Preview configuration is too large')
+    # Never truncate a predictable pre-existing temporary file (including a
+    # hardlink). mkstemp creates an exclusive, mode-0600 file beside the target.
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '-', suffix='.pending', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as file:
+            file.write(data); file.flush(); os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

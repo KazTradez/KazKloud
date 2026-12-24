@@ -4,6 +4,11 @@ import contextlib
 from http.server import BaseHTTPRequestHandler
 import http.client
 import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
 from pathlib import Path
 import socketserver
 import tempfile
@@ -53,6 +58,95 @@ class App(BaseHTTPRequestHandler):
 
 class UnixServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
+
+
+class PrivateConfigTests(unittest.TestCase):
+    def private_file(self, folder, name, text):
+        path = folder / name
+        path.write_text(text, encoding='utf-8')
+        path.chmod(0o600)
+        return path
+
+    def test_private_config_is_bounded_and_requires_an_object(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = self.private_file(folder, 'config.json', '{"fixture":true}')
+            self.assertEqual(preview.private_json(path), {'fixture': True})
+            for body in ('[]', 'null', '"scalar"'):
+                with self.subTest(body=body):
+                    path.write_text(body, encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        preview.private_json(path)
+            path.write_text(json.dumps({'padding': 'x' * 100}), encoding='utf-8')
+            with patch.object(preview, 'PRIVATE_JSON_LIMIT', 32, create=True):
+                with self.assertRaisesRegex(ValueError, 'too large'):
+                    preview.private_json(path)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'Unix FIFO required')
+    def test_owner_only_fifo_cannot_hang_the_configuration_reader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            os.mkfifo(path, 0o600)
+            # Use a child with a deadline so this regression never hangs the
+            # suite even when the implementation mistakenly opens the FIFO.
+            code = """
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location('preview', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+try:
+    module.private_json(pathlib.Path(sys.argv[2]))
+except ValueError:
+    sys.exit(0)
+sys.exit(1)
+"""
+            result = subprocess.run(
+                [sys.executable, '-B', '-c', code, str(Path(preview.__file__)), str(path)],
+                capture_output=True, timeout=3,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_private_config_still_rejects_symlinks_and_public_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = self.private_file(folder, 'config.json', '{}')
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                preview.private_json(path)
+            path.chmod(0o600)
+            alias = path.with_name('alias.json')
+            alias.symlink_to(path)
+            with self.assertRaises(OSError):
+                preview.private_json(alias)
+
+    def test_atomic_save_cannot_truncate_preexisting_pending_hardlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            target = self.private_file(folder, 'config.json', '{"old":true}')
+            sentinel = self.private_file(folder, 'independent.json', '{"keep":true}')
+            pending = target.with_suffix('.pending')
+            os.link(sentinel, pending)
+            preview.save(target, {'new': True})
+            self.assertEqual(preview.private_json(target), {'new': True})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), '{"keep":true}')
+            self.assertEqual(pending.read_bytes(), sentinel.read_bytes())
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                             ['config.json', 'config.pending', 'independent.json'])
+
+    def test_failed_serialisation_leaves_previous_config_and_no_temp_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            target = self.private_file(folder, 'config.json', '{"old":true}')
+            with self.assertRaises(TypeError):
+                preview.save(target, {'nonserializable': {1, 2}})
+            self.assertEqual(preview.private_json(target), {'old': True})
+            self.assertEqual(list(folder.iterdir()), [target])
+            with patch.object(preview, 'PRIVATE_JSON_LIMIT', 32):
+                with self.assertRaisesRegex(ValueError, 'too large'):
+                    preview.save(target, {'padding': 'x' * 100})
+            self.assertEqual(preview.private_json(target), {'old': True})
+            self.assertEqual(list(folder.iterdir()), [target])
 
 
 class DiscoveryTests(unittest.TestCase):
