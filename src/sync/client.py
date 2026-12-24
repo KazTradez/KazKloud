@@ -28,12 +28,40 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('core redirects are not accepted')
 
 
+# Local sync state includes a cloud manifest, local signature cache, and
+# baseline paths. Allow more than the 16 MiB remote receipt cap, but never
+# read an unbounded file. An oversized or invalid baseline is not reset.
+PRIVATE_JSON_LIMIT = 64 * 1024 * 1024
+
+
 def private_json(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd) as source:
-        if os.fstat(source.fileno()).st_mode & 0o077:
-            raise ValueError('configuration must be private')
-        return json.load(source)
+    # Check the opened leaf, not a separate path observation, and never wait
+    # on a FIFO. This does not establish confinement of arbitrary ancestors.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or before.st_mode & 0o077):
+            raise ValueError('configuration must be a private regular file owned by this user')
+        if before.st_size > PRIVATE_JSON_LIMIT:
+            raise ValueError('configuration is too large')
+        with os.fdopen(fd, 'rb', closefd=False) as source:
+            raw = source.read(PRIVATE_JSON_LIMIT + 1)
+        if len(raw) > PRIVATE_JSON_LIMIT:
+            raise ValueError('configuration is too large')
+        after = os.fstat(fd)
+        fields = ('st_dev', 'st_ino', 'st_size', 'st_mode', 'st_uid', 'st_mtime_ns', 'st_ctime_ns')
+        if len(raw) != before.st_size or any(getattr(before, name) != getattr(after, name) for name in fields):
+            raise ValueError('configuration changed during reading')
+        try:
+            value = json.loads(raw.decode('utf-8'))
+        except (ValueError, RecursionError):
+            raise ValueError('configuration must be valid UTF-8 JSON') from None
+        if not isinstance(value, dict):
+            raise ValueError('configuration must be a JSON object')
+        return value
+    finally:
+        os.close(fd)
 
 
 JSON_RESPONSE_LIMIT = 16 * 1024 * 1024
