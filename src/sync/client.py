@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import shutil
 import ssl
 import stat
 import subprocess
@@ -20,7 +19,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from files import MCP, Conflict, Tree, atomic_json, excluded
+from files import MCP, Conflict, Tree, atomic_json, directory, excluded
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -436,6 +435,75 @@ def launch(folder, stop=False):
     subprocess.run(['launchctl', 'bootstrap', domain, str(path)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# The distributed helpers are small Python source files, not arbitrary user
+# documents. Refuse an unsupported source rather than installing partial code.
+MAX_SYNC_HELPER_BYTES = 4 * 1024 * 1024
+
+
+def copy_sync_helper(source, target):
+    source, target = Path(source), Path(target)
+    source_dir = source.parent.resolve(strict=True)
+    target_dir = target.parent.resolve(strict=True)
+    with directory(source_dir) as parent:
+        fd = os.open(source.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError('sync helper source must be a regular file')
+            if before.st_size > MAX_SYNC_HELPER_BYTES:
+                raise ValueError('sync helper source is too large')
+            if source_dir == target_dir and source.name == target.name:
+                return  # Already running from the ordinary installed helper.
+            with os.fdopen(fd, 'rb', closefd=False) as source_file:
+                raw = source_file.read(MAX_SYNC_HELPER_BYTES + 1)
+            if len(raw) > MAX_SYNC_HELPER_BYTES:
+                raise ValueError('sync helper source is too large')
+            after = os.fstat(fd)
+            fields = ('st_dev', 'st_ino', 'st_size', 'st_mode', 'st_mtime_ns', 'st_ctime_ns')
+            if len(raw) != before.st_size or any(getattr(before, name) != getattr(after, name) for name in fields):
+                raise ValueError('sync helper source changed during reading')
+        finally:
+            os.close(fd)
+
+    # Use the existing non-link-following directory handle for staging and
+    # replacement. Never truncate the old predictable .sync-client.py names.
+    # This is a local trusted-directory operation, not a general transaction
+    # or a guarantee against a hostile same-UID process changing directories.
+    with directory(target_dir) as parent:
+        temporary = '.sync-helper-' + uuid.uuid4().hex
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, 'wb', closefd=False) as output:
+                if output.write(raw) != len(raw):
+                    raise OSError('short sync helper write')
+                output.flush()
+                os.fsync(fd)
+            staged = os.fstat(fd)
+            entry = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+            if (staged.st_size != len(raw) or staged.st_nlink != 1
+                    or stat.S_IMODE(staged.st_mode) != 0o600
+                    or any(getattr(staged, name) != getattr(entry, name) for name in fields)):
+                raise ValueError('staged helper changed; retained for review')
+            os.replace(temporary, target.name, src_dir_fd=parent, dst_dir_fd=parent)
+            installed = os.fstat(fd)
+            entry = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+            if (installed.st_size != len(raw) or installed.st_nlink != 1
+                    or installed.st_mtime_ns != staged.st_mtime_ns
+                    or stat.S_IMODE(installed.st_mode) != 0o600
+                    or any(getattr(installed, name) != getattr(entry, name) for name in fields)):
+                raise ValueError('installed helper identity could not be confirmed; review required')
+            os.fsync(parent)
+        except OSError as cause:
+            raise OSError('sync helper install failed; a private stage may remain for review') from cause
+        finally:
+            # Success consumes the staged name. Failure retains any private
+            # stage for review; there is no portable atomic unlink-by-handle,
+            # so never remove a path that might now name another inode.
+            os.close(fd)
+
+
 def configure(folder, connection_file, activate=True, copy_logins=None):
     folder = Path(folder).expanduser().resolve()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -456,9 +524,7 @@ def configure(folder, connection_file, activate=True, copy_logins=None):
         roots += [r for r in discover(Path.home()) if old and (r['tree']['kind'] in MCP or r['id'] == 'extensions-pi') and r['id'] not in {x['id'] for x in roots}]
         for name in ['client.py', 'files.py']:
             source, target = Path(__file__).parent / name, folder / name
-            if source.resolve() != target.resolve():
-                temporary = folder / ('.sync-' + name)
-                shutil.copyfile(source, temporary); temporary.chmod(0o600); temporary.replace(target)
+            copy_sync_helper(source, target)
         legacy_home = next((r['tree']['root'] for r in (old or {}).get('roots', []) if r['id'] == 'auth-codex'), None)
         codex_home = os.environ.get('CODEX_HOME') or (old or {}).get('codexHome') or legacy_home or Path.home() / '.codex'
         pi_home = os.environ.get('PI_CODING_AGENT_DIR') or (old or {}).get('piHome') or Path.home() / '.pi/agent'
