@@ -36,6 +36,16 @@ def private_json(path):
         return json.load(source)
 
 
+JSON_RESPONSE_LIMIT = 16 * 1024 * 1024
+
+
+def response_json(response):
+    data = response.read(JSON_RESPONSE_LIMIT + 1)
+    if len(data) > JSON_RESPONSE_LIMIT:
+        raise ValueError('core JSON response exceeds the existing client limit')
+    return json.loads(data)
+
+
 class Remote:
     def __init__(self, connection, device):
         parsed = urllib.parse.urlsplit(connection['url'])
@@ -64,10 +74,7 @@ class Remote:
     def json(self, path, value=None):
         body = json.dumps(value).encode() if value is not None else None
         with self.request(path, body, headers={'Content-Type': 'application/json'}) as response:
-            data = response.read(16 * 1024 * 1024 + 1)
-            if len(data) > 16 * 1024 * 1024:
-                raise ValueError('core JSON response exceeds the existing client limit')
-            return json.loads(data)
+            return response_json(response)
 
     def path(self, root, file=None, **args):
         return '/v1/sync/' + urllib.parse.quote(root, safe='') + ('/file' if file is not None else '') + '?' + urllib.parse.urlencode({'device': self.device, **({'path': file} if file is not None else {}), **{k: str(v).lower() if isinstance(v, bool) else v for k,v in args.items() if v is not None}})
@@ -78,7 +85,13 @@ class Remote:
     def upload(self, root, path, expected, entry, data):
         url = self.path(root, path, expected=expected, **({'kind':entry['kind'], 'executable':entry['executable'], 'incoming':entry['tag'], 'size':entry['size']} if entry else {}))
         with self.request(url, data if entry else b'', method='PUT', headers={'Content-Length': str(entry['size'] if entry else 0), 'Content-Type': 'application/octet-stream'}) as response:
-            return json.load(response)
+            result = response_json(response)
+            # The core/raw worker reply contains a literal ok:true only
+            # after the apply operation completed. Never advance a sync
+            # baseline on an absent, malformed or negative acknowledgment.
+            if not isinstance(result, dict) or result.get('ok') is not True:
+                raise ValueError('core did not acknowledge the sync write')
+            return result
 
 
 def configuration_roots(roots):

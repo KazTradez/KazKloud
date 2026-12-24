@@ -48,6 +48,7 @@ jobs:
           python3 tests/pi_http.py
           python3 tests/workspaces.py
           python3 tests/mcp_portability.py
+          python3 tests/sync_upload_ack.py
           python3 tests/sync_e2e.py
       - name: Disposable SSH preview checks
         run: sudo python3 tests/previews_ssh.py --disposable
