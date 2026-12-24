@@ -13,6 +13,7 @@ import sys
 import tempfile
 import uuid
 import unicodedata
+from urllib.parse import urlsplit
 try:
     import tomllib
 except ImportError:
@@ -46,6 +47,34 @@ class Conflict(Exception):
     pass
 
 
+URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def portable_https_url(value):
+    # Treat URL syntax as data, not a credential-detection heuristic. Short
+    # credentials embedded in user info, fragments or query strings need not
+    # contain any of the words or lengths matched by MCP_SECRET.
+    if (not isinstance(value, str) or not value.startswith('https://')
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+            or any(c in value for c in ('?', '#', '\\'))):
+        return False
+    if len(URL_SCHEME.findall(value)) != 1:
+        return False  # nested/ambiguous literal URLs are not portable
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    # Check the authority/port syntax as well: urlsplit can accept trailing
+    # text after an IPv6 bracket or an empty explicit port. This is not DNS
+    # resolution or a guarantee that a host is publicly reachable.
+    return (parts.scheme == 'https' and bool(parts.hostname)
+            and parts.username is None and parts.password is None
+            and (port is None or port > 0)
+            and re.fullmatch(r'(?:\[[^\[\]]+\]|[^:\[\]@%]+)(?::[0-9]+)?', parts.netloc) is not None
+            and '%' not in parts.netloc)
+
+
 def portable_mcp(name, server):
     if (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) or not isinstance(server, dict) or server.keys() & MCP_LOCAL_KEYS
             or not all(re.fullmatch(r'[A-Za-z0-9_-]+', key) for key in server)):
@@ -57,9 +86,15 @@ def portable_mcp(name, server):
             if not isinstance(item, (str, bool, int)) or isinstance(item, str) and (
                     item.startswith(('/', '~')) or '/Users/' in item or MCP_SECRET.search(item)):
                 return False
+            if isinstance(item, str):
+                # Remote endpoints can also appear in a command argument,
+                # e.g. --url=https://..., not only in the top-level URL.
+                address = URL_SCHEME.search(item)
+                if address and not portable_https_url(item[address.start():]):
+                    return False
     url, command = server.get('url'), server.get('command')
     if url is not None:
-        return command is None and isinstance(url, str) and url.startswith('https://') and '?' not in url
+        return command is None and portable_https_url(url)
     return isinstance(command, str) and bool(command) and '/' not in command
 
 

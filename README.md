@@ -27,6 +27,7 @@ Don't want to host it yourself? Hosted Cloudroom is invite-only for now. [Join t
 - Agents can't read the core's token, database password, or history files.
 - Every API request needs a secret token. The API listens only on localhost unless you put it behind HTTPS.
 - History is saved to PostgreSQL: on the same machine, or on another one over verified TLS.
+- Optional MCP settings sync rejects non-HTTPS, credential-bearing or ambiguous URL syntax, including embedded endpoint arguments. These local filters are not DNS validation or a universal secret detector. Keep credentials and machine-specific values in local settings; never embed secrets in ordinary URL path segments or opaque arguments.
 - Command Guard blocks a few disastrous commands, like wiping a home folder.
 
 Agents run without approval prompts, so give each trusted user their own machine.
