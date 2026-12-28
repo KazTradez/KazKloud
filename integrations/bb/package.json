@@ -18,7 +18,7 @@
   },
   "files": ["dist"],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.24.0 <23 || >=24.24.0 <25"
   },
   "scripts": {
     "build": "tsc client.ts --outDir dist --declaration --target es2022 --module es2022 --lib es2022,dom --strict --skipLibCheck",

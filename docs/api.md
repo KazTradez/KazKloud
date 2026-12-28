@@ -2,6 +2,8 @@
 
 Every Cloudroom feature is available over this API. It is plain HTTP on `127.0.0.1:9840` by default; put an HTTPS proxy in front for remote clients ([setup](setup.md)). The TypeScript client in `integrations/bb/client.ts` wraps it.
 
+The SDK supports Node.js 22.24.0+ in the 22.x LTS line and 24.24.0+ in the 24.x LTS line. Use the latest security-patched release in an evaluated line; Node.js 20 is no longer maintained, and other major versions require separate compatibility checking. See the [December 2026 Node.js security releases](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases). The package engine range communicates this support policy; it does not itself enforce the runtime.
+
 ## Conventions
 
 - **Auth:** send `Authorization: Bearer CLOUDROOM_TOKEN` on every request, including health checks and streams. Anything else returns `401`.

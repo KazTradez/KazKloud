@@ -5,8 +5,14 @@ import {
   type ServerResponse,
 } from "node:http";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CloudroomClient, CloudroomConnectionError, CloudroomError, UPLOAD_PART } from "./client.ts";
+
+test("the SDK advertises only reviewed patched Node LTS lines", () => {
+  const manifest = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+  assert.equal(manifest.engines.node, ">=22.24.0 <23 || >=24.24.0 <25");
+});
 
 async function fixture(
   handler: (
