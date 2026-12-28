@@ -37,6 +37,22 @@ class PrivateSyncJson(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         client.private_json(path)
 
+    def test_ambiguous_or_nonfinite_json_is_not_a_configuration(self):
+        with tempfile.TemporaryDirectory() as d:
+            for raw in (
+                b'{"fixture-private":false,"fixture-private":true}',
+                b'{"base":{"same":1,"same":2}}',
+                b'{"number":NaN}', b'{"number":Infinity}', b'{"number":-Infinity}',
+                b'{"number":1e999}',
+            ):
+                with self.subTest(raw=raw):
+                    path = self.private_file(d, raw)
+                    with self.assertRaisesRegex(ValueError, "valid UTF-8 JSON") as error:
+                        client.private_json(path)
+                    self.assertNotIn("fixture-private", str(error.exception))
+            raw = b'{"one":1,"fraction":1.25,"nested":{"ok":true}}'
+            self.assertEqual(client.private_json(self.private_file(d, raw)), json.loads(raw))
+
     def test_private_permissions_and_symlink_refused_without_reading_target(self):
         with tempfile.TemporaryDirectory() as d:
             path = self.private_file(d, b'{}')

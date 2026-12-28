@@ -5,6 +5,7 @@ import fcntl
 import functools
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -33,6 +34,31 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 PRIVATE_JSON_LIMIT = 64 * 1024 * 1024
 
 
+def strict_json(raw):
+    # Receipts and local configuration must not depend on JSON's
+    # implementation-specific handling of duplicate names or non-finite
+    # numbers. Do not include input contents in diagnostics.
+    def unique_object(pairs):
+        value = {}
+        for name, item in pairs:
+            if name in value:
+                raise ValueError('duplicate JSON member')
+            value[name] = item
+        return value
+
+    def finite_float(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError('non-finite JSON number')
+        return value
+
+    def reject_constant(_text):
+        raise ValueError('non-finite JSON number')
+
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
+                      parse_float=finite_float, parse_constant=reject_constant)
+
+
 def private_json(path):
     # Check the opened leaf, not a separate path observation, and never wait
     # on a FIFO. This does not establish confinement of arbitrary ancestors.
@@ -53,7 +79,7 @@ def private_json(path):
         if len(raw) != before.st_size or any(getattr(before, name) != getattr(after, name) for name in fields):
             raise ValueError('configuration changed during reading')
         try:
-            value = json.loads(raw.decode('utf-8'))
+            value = strict_json(raw)
         except (ValueError, RecursionError):
             raise ValueError('configuration must be valid UTF-8 JSON') from None
         if not isinstance(value, dict):
@@ -70,7 +96,10 @@ def response_json(response):
     data = response.read(JSON_RESPONSE_LIMIT + 1)
     if len(data) > JSON_RESPONSE_LIMIT:
         raise ValueError('core JSON response exceeds the existing client limit')
-    return json.loads(data)
+    try:
+        return strict_json(data)
+    except (ValueError, RecursionError):
+        raise ValueError('core JSON response must be unambiguous UTF-8 JSON') from None
 
 
 def checked_core_url(raw):

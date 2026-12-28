@@ -71,6 +71,21 @@ class UploadAcknowledgmentTests(unittest.TestCase):
         remote = self.remote(io.BytesIO(b'{"ok":true}'))
         self.assertEqual(remote.upload("skills", "fixture", None, None, None), {"ok": True})
 
+    def test_contradictory_json_cannot_acknowledge_a_sync_write(self):
+        for raw in (
+            b'{"ok":false,"ok":true}',
+            b'{"ok":true,"detail":{"fixture-private":false,"fixture-private":true}}',
+            b'{"ok":true,"detail":NaN}',
+            b'{"ok":true,"detail":1e999}',
+            '{"ok":true}'.encode("utf-16"),
+        ):
+            with self.subTest(raw=raw):
+                remote = self.remote(io.BytesIO(raw))
+                with self.assertRaisesRegex(ValueError, "core JSON response") as error:
+                    remote.upload("skills", "fixture", None, None, None)
+                self.assertNotIn("fixture-private", str(error.exception))
+                self.assertTrue(remote.request.return_value.closed)
+
     def test_upload_read_is_bounded_before_json_decode(self):
         limit = 32
         self_test = self
