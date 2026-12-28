@@ -809,3 +809,28 @@ test("prepare binds the reply to the manifest actually sent, including its file 
   omit = true;
   await assert.rejects(service.client.prepareTeleport(manifest), /transfer files/);
 });
+
+test("JSON responses match the media type, not its case or parameters", async (t) => {
+  let contentType = "Application/JSON; charset=UTF-8";
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    new TextEncoder().encode('{"state":"ready"}'), { headers: { "Content-Type": contentType } },
+  ));
+  const client = new CloudroomClient({ url: "http://127.0.0.1:1", token: "fixture" });
+  assert.deepEqual(await client.health(), { state: "ready" });
+  for (contentType of ["application/json-seq", 'text/plain; note="application/json"']) {
+    await assert.rejects(client.health(), /Expected a Cloudroom JSON response/);
+  }
+});
+
+test("session streams match the media type, not its case or parameters", async (t) => {
+  let contentType = "Text/Event-Stream; charset=utf-8";
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    new TextEncoder().encode(": heartbeat\n\n"), { headers: { "Content-Type": contentType } },
+  ));
+  const client = new CloudroomClient({ url: "http://127.0.0.1:1", token: "fixture" });
+  const first = () => client.stream("s1", { signal: new AbortController().signal }).next();
+  assert.equal((await first()).done, true);
+  for (contentType of ["text/event-stream-legacy", 'text/plain; note="text/event-stream"']) {
+    await assert.rejects(first(), /Expected a Cloudroom event stream/);
+  }
+});

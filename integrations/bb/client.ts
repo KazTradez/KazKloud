@@ -141,6 +141,11 @@ export class CloudroomConnectionError extends CloudroomError {
   }
 }
 
+function hasMediaType(response: Response, expected: string): boolean {
+  const header = response.headers.get("content-type");
+  return header !== null && header.split(";", 1)[0].trim().toLowerCase() === expected;
+}
+
 /** Reads the core's `{ code, error }` body. The error text is shown to the user (ADR 0123). */
 async function rejection(response: Response): Promise<{ code: string | null; error: string | null }> {
   const none = { code: null, error: null };
@@ -500,7 +505,7 @@ export class CloudroomClient {
         "Cloudroom did not acknowledge command acceptance",
       );
     }
-    if (!response.headers.get("content-type")?.includes("application/json")) {
+    if (!hasMediaType(response, "application/json")) {
       await response.body?.cancel();
       throw new CloudroomError("Expected a Cloudroom JSON response");
     }
@@ -942,7 +947,7 @@ export class CloudroomClient {
       undefined,
       options.signal,
     );
-    if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    if (!hasMediaType(response, "text/event-stream")) {
       await response.body?.cancel();
       throw new CloudroomError("Expected a Cloudroom event stream");
     }
