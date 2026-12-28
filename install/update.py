@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import shutil
 import subprocess
 import sys
@@ -175,12 +176,49 @@ def gate(values, on):
                 run(tool, '-w', '5', '-D', chain, *spec)
 
 
+def staged_bytes(directory, name):
+    # Open by the held directory handle, not by an independently resolved
+    # path. Reject links and non-regular entries before consuming their data.
+    expected = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(expected.st_mode):
+        raise RuntimeError('Release payload contains a non-regular file')
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), 'rb') as file:
+        before = os.fstat(file.fileno())
+        if not stat.S_ISREG(before.st_mode) or not os.path.samestat(expected, before):
+            raise RuntimeError('Release payload changed before reading')
+        data = file.read()
+        after = os.fstat(file.fileno())
+        if (len(data) != before.st_size or
+                (before.st_size, before.st_mtime_ns, before.st_ctime_ns) !=
+                (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            raise RuntimeError('Release payload changed while reading')
+        return data
+
+
 def copy_release(stage, manifest):
-    if sha(stage / 'cloudroom') != manifest['sha256']:
-        raise RuntimeError('Release binary does not match its manifest')
-    for name in FILES:
-        write(ROOT / name, (stage / 'install' / name).read_bytes(), 0o644)
-    write(BINARY, (stage / 'cloudroom').read_bytes(), 0o755)
+    # Snapshot the complete payload before any privileged write. Check the
+    # actual binary bytes that will be passed to the writer, not a prior read
+    # of its pathname. The same-bundle digest is not publisher authentication.
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        directory = os.open(stage, directory_flags)
+        try:
+            binary = staged_bytes(directory, 'cloudroom')
+            if hashlib.sha256(binary).hexdigest() != manifest['sha256']:
+                raise RuntimeError('Release binary does not match its manifest')
+            helpers_dir = os.open('install', directory_flags, dir_fd=directory)
+            try:
+                helpers = [(name, staged_bytes(helpers_dir, name)) for name in FILES]
+            finally:
+                os.close(helpers_dir)
+        finally:
+            os.close(directory)
+    except OSError:
+        raise RuntimeError('Release payload is incomplete or not an ordinary staged file') from None
+    for name, data in helpers:
+        write(ROOT / name, data, 0o644)
+    write(BINARY, binary, 0o755)
 
 
 def guard_guide():

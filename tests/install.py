@@ -2,6 +2,7 @@
 """Installer contract checks using a temporary directory, never host configuration."""
 import importlib.util
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -262,6 +263,84 @@ class AgentHomeTests(unittest.TestCase):
         self.assertEqual((self.archive / 'operator/.codex/auth.json').read_text(), 'shell-synthetic-login')
         self.assertFalse(auth.exists())
         self.setup.check(self.shell, self.agent)
+
+
+class UpdatePayloadTests(unittest.TestCase):
+    """Only synthetic staging bytes; mock every privileged write."""
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('update', Path(__file__).resolve().parents[1] / 'install/update.py')
+        self.update = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.update)
+        temporary = tempfile.TemporaryDirectory(prefix='cloudroom-release-fixture-')
+        self.addCleanup(temporary.cleanup)
+        self.stage = Path(temporary.name) / 'stage'
+        self.stage.mkdir()
+        (self.stage / 'install').mkdir()
+        self.binary = b'synthetic binary bytes'
+        (self.stage / 'cloudroom').write_bytes(self.binary)
+        self.helpers = {name: ('synthetic ' + name).encode() for name in self.update.FILES}
+        for name, data in self.helpers.items():
+            (self.stage / 'install' / name).write_bytes(data)
+        self.manifest = {'sha256': hashlib.sha256(self.binary).hexdigest()}
+        self.writes = []
+        writer = patch.object(self.update, 'write', side_effect=lambda *args: self.writes.append(args))
+        writer.start()
+        self.addCleanup(writer.stop)
+
+    def test_verified_snapshot_is_exact_bytes_passed_to_writer(self):
+        self.update.copy_release(self.stage, self.manifest)
+        self.assertEqual(self.writes, [(self.update.ROOT / name, data, 0o644)
+                                      for name, data in self.helpers.items()] +
+                                     [(self.update.BINARY, self.binary, 0o755)])
+
+    def test_bad_binary_or_missing_helper_never_reaches_any_write(self):
+        with self.assertRaises(RuntimeError):
+            self.update.copy_release(self.stage, {'sha256': '0' * 64})
+        self.assertEqual(self.writes, [])
+        (self.stage / 'install' / self.update.FILES[-1]).unlink()
+        with self.assertRaises(RuntimeError):
+            self.update.copy_release(self.stage, self.manifest)
+        self.assertEqual(self.writes, [])
+
+    def test_linked_payload_or_helper_directory_never_reaches_any_write(self):
+        for path in (self.stage / 'cloudroom', self.stage / 'install' / self.update.FILES[-1],
+                     self.stage / 'install'):
+            with self.subTest(path=path.name):
+                original = path.with_name(path.name + '-fixture')
+                path.rename(original)
+                try:
+                    path.symlink_to(original)
+                    with self.assertRaises(RuntimeError):
+                        self.update.copy_release(self.stage, self.manifest)
+                    self.assertEqual(self.writes, [])
+                finally:
+                    path.unlink()
+                    original.rename(path)
+
+    def test_nonregular_helper_refused_without_opening_it(self):
+        name = self.update.FILES[-1]
+        path = self.stage / 'install' / name
+        path.unlink()
+        path.mkdir()
+        original_open = os.open
+        def guarded_open(relative, *args, **kwargs):
+            self.assertNotEqual(relative, name, 'non-regular helper must not be opened')
+            return original_open(relative, *args, **kwargs)
+        with patch.object(self.update.os, 'open', side_effect=guarded_open), self.assertRaises(RuntimeError):
+            self.update.copy_release(self.stage, self.manifest)
+        self.assertEqual(self.writes, [])
+
+    def test_replacement_during_first_mocked_write_uses_verified_snapshot(self):
+        def write_fixture(path, data, mode):
+            if not self.writes:
+                (self.stage / 'cloudroom').write_bytes(b'changed fixture binary')
+                (self.stage / 'install' / self.update.FILES[-1]).write_bytes(b'changed fixture helper')
+            self.writes.append((path, data, mode))
+        with patch.object(self.update, 'write', side_effect=write_fixture):
+            self.update.copy_release(self.stage, self.manifest)
+        self.assertEqual(self.writes[-1], (self.update.BINARY, self.binary, 0o755))
+        name = self.update.FILES[-1]
+        self.assertIn((self.update.ROOT / name, self.helpers[name], 0o644), self.writes)
 
 
 if __name__ == '__main__':
