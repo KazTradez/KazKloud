@@ -9,11 +9,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt, io, io::Write, time::Duration};
 
+mod validation;
+use validation::{Readback, UploadUrlPolicy};
+
 /// The API Core saves through: Cloudroom's website, or any server with the same five calls (core/docs/setup.md).
 #[derive(Clone)]
 pub struct Api {
     http: reqwest::Client,
     base: String,
+    upload_urls: UploadUrlPolicy,
     token: String,
     store: String,
     instance: Option<String>,
@@ -23,7 +27,7 @@ pub struct Api {
 pub enum ApiError {
     Status(u16, String),
     Network(String),
-    /// A saved file holds different records than this journal: never overwritten, never acknowledged.
+    /// Existing storage does not prove the same complete records: never overwritten, never acknowledged.
     Conflict,
 }
 
@@ -42,16 +46,24 @@ impl Api {
         let Some(base) = config.api_url.clone() else {
             return Ok(None);
         };
+        let upload_urls =
+            UploadUrlPolicy::new(&base).map_err(|error| io::Error::other(error.to_string()))?;
         // Never follow a redirect: it could carry the token somewhere else.
-        let http = reqwest::Client::builder()
+        // Remote history cannot use plaintext, including via an API-issued link.
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .https_only(!upload_urls.local_fixture())
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(io::Error::other)?;
+            .timeout(Duration::from_secs(30));
+        if upload_urls.local_fixture() {
+            // Never send fixture history through an ambient HTTP proxy.
+            builder = builder.no_proxy();
+        }
+        let http = builder.build().map_err(io::Error::other)?;
         Ok(Some(Self {
             http,
             base,
+            upload_urls,
             token: config.token.clone(),
             store: config.store.clone(),
             instance: config.instance.clone(),
@@ -131,17 +143,7 @@ impl History {
             .map(|(session, list)| json!({"session": session, "first": list[0].sequence, "last": list[list.len() - 1].sequence}))
             .collect();
         let links = api.post("uploads", &json!({ "chunks": files })).await?;
-        let urls: Vec<&str> = links["uploads"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|link| link["url"].as_str())
-            .collect();
-        if urls.len() != sessions.len() {
-            return Err(ApiError::Network(
-                "the API returned the wrong number of upload links".into(),
-            ));
-        }
+        let urls = api.upload_urls.links(&links, sessions.len())?;
         for ((session, list), url) in sessions.iter().zip(urls) {
             let lines = list
                 .iter()
@@ -179,41 +181,12 @@ impl History {
         list: &[&Record],
         lines: &[String],
     ) -> Result<(), ApiError> {
-        let ours: BTreeMap<u64, Value> = list
-            .iter()
-            .zip(lines)
-            .filter_map(|(record, line)| Some((record.sequence, serde_json::from_str(line).ok()?)))
-            .collect();
-        let (mut after, last) = (list[0].sequence - 1, list[list.len() - 1].sequence);
-        let mut found = 0;
+        let mut receipt = Readback::new(session, list, lines)?;
         loop {
-            let (records, more) = self.page(session, after, 1000).await?;
-            for record in &records {
-                // A record too big for one API response comes back without its body: nothing to compare.
-                if ours.contains_key(&record.sequence)
-                    && record.data.get("oversized_bytes").is_some()
-                {
-                    found += 1;
-                    continue;
-                }
-                if let Some(expected) = ours.get(&record.sequence) {
-                    let saved = serde_json::to_value(record)
-                        .map_err(|e| ApiError::Network(e.to_string()))?;
-                    if &saved != expected {
-                        return Err(ApiError::Conflict);
-                    }
-                    found += 1;
-                }
+            let (records, more) = self.page(session, receipt.after(), 1000).await?;
+            if receipt.accept(&records, more)? {
+                return Ok(());
             }
-            after = records.last().map_or(last, |r| r.sequence);
-            if !more || after >= last {
-                break;
-            }
-        }
-        if found == ours.len() {
-            Ok(())
-        } else {
-            Err(ApiError::Conflict)
         }
     }
 
