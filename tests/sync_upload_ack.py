@@ -13,6 +13,48 @@ import client
 from files import Tree
 
 
+class TransportAddressTests(unittest.TestCase):
+    """Exercise only construction of an unopened HTTP client."""
+    def test_explicit_transport_and_authority_fail_before_building_opener(self):
+        bad = (
+            None, 17, "", "https:", "https:///core", "https://",
+            " https://fixture.invalid/core", "https://fixture.invalid/core\n",
+            "https://fixture.invalid\\core", "https://@fixture.invalid/core",
+            "https://fixture.invalid:bad/core", "https://fixture.invalid:0/core",
+            "https://fixture.invalid:/core", "https://fixture.invalid?",
+            "https://fixture.invalid#", "https://%66ixture.invalid/core",
+            "http://fixture.invalid/core", "http://127.1:8123/core",
+            "http://localhost.fixture.invalid:8123/core",
+            "http://[::1]fixture.invalid:8123/core",
+            "https://[::1]fixture.invalid:8443/core",
+            "https://[::1]:/core",
+        )
+        for url in bad:
+            with self.subTest(url=url), patch.object(client.ssl, "create_default_context") as context, \
+                 patch.object(client.urllib.request, "build_opener") as opener:
+                with self.assertRaisesRegex(ValueError, "use an HTTPS core address"):
+                    client.Remote({"url": url,"token":"synthetic-token"}, "fixture-device")
+                context.assert_not_called()
+                opener.assert_not_called()
+
+    def test_valid_https_and_existing_explicit_loopback_preserve_base_and_headers(self):
+        for url in (
+            "https://fixture.invalid/core/", "HTTPS://fixture.invalid/core",
+            "https://fixture.invalid:8443/core%20path", "https://[::1]:8123/core",
+            "http://127.0.0.1:8123/core", "http://localhost/core",
+            "http://[::1]:8123/core", "https://Fixture.invalid:08443/core",
+        ):
+            with self.subTest(url=url), patch.object(client.ssl, "create_default_context"), \
+                 patch.object(client.urllib.request, "build_opener") as opener:
+                remote = client.Remote({"url": url,"token":"synthetic-token","gateToken":"fixture-gate"}, "fixture-device")
+                self.assertEqual(remote.url, url.rstrip("/"))
+                self.assertEqual(remote.headers["Authorization"], "Bearer synthetic-token")
+                self.assertEqual(remote.headers["Cookie"], "_port_auth=fixture-gate")
+                opener.assert_called_once()
+                self.assertIsInstance(opener.call_args.args[0], client.NoRedirect)
+                opener.return_value.open.assert_not_called()
+
+
 class UploadAcknowledgmentTests(unittest.TestCase):
     def remote(self, response):
         remote = client.Remote.__new__(client.Remote)

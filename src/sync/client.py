@@ -73,18 +73,50 @@ def response_json(response):
     return json.loads(data)
 
 
+def checked_core_url(raw):
+    # The client attaches a bearer and optional hosting cookie to this base.
+    # Check the original text as well as urlsplit: the parser strips controls
+    # and Request can decode an escaped authority differently.
+    invalid = 'use an HTTPS core address (HTTP is only for a literal loopback address)'
+    if (not isinstance(raw, str) or not raw
+            or any(not 33 <= ord(c) <= 126 for c in raw)
+            or any(c in raw for c in '\\?#')):
+        raise ValueError(invalid)
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+        host = parsed.hostname
+    except (ValueError, UnicodeError):
+        raise ValueError(invalid) from None
+    if (not parsed.netloc or not host or '@' in parsed.netloc or '%' in parsed.netloc
+            or port == 0 or parsed.username is not None or parsed.password is not None
+            or (parsed.scheme != 'https' and not
+                (parsed.scheme == 'http' and host in {'127.0.0.1', 'localhost', '::1'}))):
+        raise ValueError(invalid)
+    # Reject any unparsed suffix on a bracketed address, or an empty port.
+    # A literal IPv6 host retains its brackets in the request authority.
+    authority = parsed.netloc.lower()
+    host_text = f'[{host}]' if ':' in host else host
+    if port is None:
+        if authority != host_text:
+            raise ValueError(invalid)
+    else:
+        suffix = authority.removeprefix(host_text + ':')
+        if not authority.startswith(host_text + ':') or not suffix.isdecimal() or int(suffix) != port:
+            raise ValueError(invalid)
+    return raw.rstrip('/')
+
+
 class Remote:
     def __init__(self, connection, device):
-        parsed = urllib.parse.urlsplit(connection['url'])
-        if (parsed.scheme != 'https' and not (parsed.scheme == 'http' and parsed.hostname in {'127.0.0.1', 'localhost', '::1'})) or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError('use an HTTPS core address')
+        base = checked_core_url(connection['url'])
         token = connection.get('token', '')
         gate = connection.get('gateToken')
         if not token or any(ord(c) < 33 or ord(c) > 126 for c in token):
             raise ValueError('sign in required')
         if gate is not None and (not gate or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~-' for c in gate)):
             raise ValueError('invalid hosting gate token')
-        self.url, self.device = connection['url'].rstrip('/'), device
+        self.url, self.device = base, device
         self.headers = {'Authorization': 'Bearer ' + token, **({'Cookie': '_port_auth=' + gate} if gate else {})}
         self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
 
