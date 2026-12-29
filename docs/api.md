@@ -7,7 +7,7 @@ The SDK supports Node.js 22.24.0+ in the 22.x LTS line and 24.24.0+ in the 24.x 
 ## Conventions
 
 - **Auth:** send `Authorization: Bearer CLOUDROOM_TOKEN` on every request, including health checks and streams. Anything else returns `401`.
-- **Commands are asynchronous.** A `POST` returns `202` with `{session_id, receipt, saving}`. `202` means saved, not finished.
+- **Commands are asynchronous.** A `POST` returns `202` with `{session_id, receipt, saving}`. `202` means accepted and recorded in the local journal, not finished or externally uploaded.
 - **Request IDs:** every command carries a `request_id` of 1–64 letters, digits, `_` or `-`. Retrying an ID returns the same receipt and never repeats work. Reusing an ID for different content returns `request_conflict`.
 - **Session IDs** are `cr_` plus the start request's ID. `POST /v1/sessions` with `request_id: "demo"` creates `cr_demo`.
 - **Receipts** move from `accepted` to `delivered`, then end as `completed`, `interrupted`, `failed`, `unknown` or `unknown_after_restart`. Uncertain work is never resent.
@@ -16,7 +16,7 @@ The SDK supports Node.js 22.24.0+ in the 22.x LTS line and 24.24.0+ in the 24.x 
 ## Health and discovery
 
 - `GET /v1/health`: service status and disk safety snapshot.
-- `GET /v1/ready`: `200` only when storage and the database are usable, otherwise `503`.
+- `GET /v1/ready`: `200` with `{ "ready": true }` only while Core is not stopping, storage is not blocked and the local journal is writable; otherwise `503` with `{ "ready": false }`. It does not contact the external history API or verify uploads.
 - `GET /v1/capabilities`: feature flags, plus each configured harness with its models, reasoning levels and options.
 - `GET /v1/dashboard`: safe machine and session summaries for dashboards ([dashboard API](dashboard.md)).
 
@@ -55,7 +55,7 @@ Commands, all `POST /v1/sessions/{id}/...` with a `request_id`:
 - `GET /v1/sessions/{id}/events?after=N`: up to 256 records after sequence `N`. Page with the last returned `sequence`.
 - `GET /v1/sessions/{id}/stream?after=N`: server-sent events named `record`. Each event's `id` is its sequence, so reconnecting with `Last-Event-ID` resumes exactly.
 
-Each record is `{sequence, session_id, kind, data, native?, timestamp_ms?}`. `native` holds the harness's original output line. The database copy leaves it out of `native_record` and Claude records (ADR 0203).
+Each record is `{sequence, session_id, kind, data, native?, timestamp_ms?}`. `native` holds the harness's original output line. The externally saved history copy leaves it out of `native_record` and Claude records (ADR 0203).
 
 - **Lifecycle:** `receipt`, `state`, `harness`, `workspace`, `native_identity`, `launch_reasoning`, `checkpoint`, `usage`, `usage_limited`, `child`, `child_result`, `child_thread`, `rewind`, `rewind_ready`, `rewind_failed`, `teleport`, `secret_request`, `interaction_cancelled`, `native_history_unavailable`, `prompt_warning` (a selected skill could not load; the prompt still runs).
 - **Disk safety:** `storage_warning`, `storage_warning_delivery`, `storage_pause`, `storage_recovered`.
@@ -63,7 +63,7 @@ Each record is `{sequence, session_id, kind, data, native?, timestamp_ms?}`. `na
 
 Output records are not yet harness-neutral. Kinds are shared, but `data` differs by harness; Codex records also carry the native app-server `method`. Check `session.harness` before parsing `data`.
 
-Session `state` values: `pending`, `starting`, `resuming`, `starting_turn`, `running`, `interrupting`, `closing`, `idle`, `sleeping`, `suspended`, `rewinding`, `closed`, `failed`, `process_lost`, `waiting_for_files`, and `saved_history_only` for history read from the database.
+Session `state` values: `pending`, `starting`, `resuming`, `starting_turn`, `running`, `interrupting`, `closing`, `idle`, `sleeping`, `suspended`, `rewinding`, `closed`, `failed`, `process_lost`, `waiting_for_files`, and `saved_history_only` for history read from the external history API.
 
 ## Accounts
 

@@ -53,11 +53,11 @@ A failed resume exposes `startup_error` (`startup_timeout`, `empty_session`, `mi
 
 - All locally accepted records are fsynced before subscribers are notified. Native turn events own progress; RPC replies acknowledge delivery or rejection.
 - Native checkpoints are validated before journal persistence. Malformed native history fails that session without writing invalid checkpoints; source history is retained. Already-corrupt journals require explicit repair, never silent deletion.
-- A local journal write failure makes readiness and dashboard runtime readiness false and blocks new mutations. Saved history remains readable. Correct the storage problem and restart for validated recovery; never reset the write guard blindly. A remote database outage alone still permits local buffering.
+- A local journal write failure makes readiness and dashboard runtime readiness false and blocks new mutations. Saved history remains readable. Correct the storage problem and restart for validated recovery; never reset the write guard blindly. An external history API or file-storage outage alone still permits local journal buffering while local readiness conditions hold. External acknowledgement is separate from local durability.
 - Local replay uses a rebuilt, per-session sequence index. It does not scan other sessions.
 - `snapshot.json` saves the replayed state at a journal position: after startup, on drain and shutdown, and every 20,000 records. Startup restores it and replays only newer records. A missing, unreadable or older snapshot means a full replay. After editing old records by hand, delete it.
 - Claude Code's tool-input deltas are not recorded. `item_started` carries the complete input.
-- Local and database event pages contain at most 256 records. Continue after the last returned sequence; sequences need not be contiguous within a session.
+- Local and external-history event pages contain at most 256 records. Continue after the last returned sequence; sequences need not be contiguous within a session.
 - Saved-only metadata and the requested latest receipt share one scan over the API's 1,000-record pages, separate from replay pagination (256). A record over 1 MB comes back without its body, in its place.
 - New native-event records omit the duplicate `data.value` payload on disk and in saved history. The existing API field is reconstructed from the original frame on reads. Old records are unchanged, including during upload retries. No schema migration is needed.
 - Saved-only sessions still do not restore running processes or populate the full receipt map.

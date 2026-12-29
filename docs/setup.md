@@ -71,9 +71,16 @@ Recreated files under a previously retired home are archived separately, never u
 
 ## 3. Saved history
 
-Core records every session in its journal on this machine (`CLOUDROOM_STATE_DIR`) before anything else happens. Self-hosted, that journal is the history: set `CLOUDROOM_LOCAL_HISTORY=1` and back the directory up yourself (ADR 0237). No database is needed.
+Core records every session in its local journal (`CLOUDROOM_STATE_DIR`) before acknowledging local acceptance. Two history modes are supported:
 
-Cloudroom's managed sandboxes also save history off the machine: Core sends it to `CLOUDROOM_API_URL`, our website, which stores it as gzip files in object storage. Any server that answers the same five calls can stand in for it; `tests/fake_api.py` is a minimal one. Core refuses to start without one of the two settings, so a managed machine never silently keeps history only on its disk.
+- **Local-only:** omit `CLOUDROOM_API_URL` and explicitly set `CLOUDROOM_LOCAL_HISTORY=1`. The journal is the saved history and no external history uploader starts. Back up the directory yourself (ADR 0237). No database is needed.
+- **External history:** a nonempty `CLOUDROOM_API_URL` selects this mode, even if the local-history flag is also set. The journal remains the local source of truth. Core gets upload links from the compatible API and sends per-session gzip JSONL files to file storage; an external acknowledgement is separate from local acceptance. Cloudroom's managed service is one example; `tests/fake_api.py` is a minimal compatible fixture. Core refuses startup without an explicit local-only flag or a configured API URL, rather than silently falling back.
+
+**Protection and evidence boundaries:**
+
+- Core owns the local journal and its write guard, the storage mode, and its outbound history protocol. Remote history requests and file transfers require HTTPS except the loopback test fixture. The gzip format is compression, not encryption.
+- The installation owner is responsible for filesystem and backup protection, retention, restore testing, and the HTTPS proxy used by remote clients. An exported history file alone is not evidence that native harness state is restorable; see [session recovery](session-lifecycle.md#recovery-preflight-and-explicit-retry).
+- External API and file-storage operators control remote storage, backup encryption and retention, and their side of transport. The harness/provider controls inference transport and remote processing independently of the history mode. A configured HTTPS endpoint or storage mode does not establish negotiated post-quantum algorithms, encrypted-at-rest history or backups, or any end-to-end post-quantum coverage.
 
 ## 4. Configure the service
 
