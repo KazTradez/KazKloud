@@ -39,6 +39,16 @@
 - Never return receipts, prompts, transcript text, native paths, process arguments, or credentials. This endpoint is a read-only summary, not session replay.
 - Settings and updates are unsupported in this slice. Clients must not call update endpoints without an explicit `capabilities.updates: true`; unsupported settings controls remain disabled. Missing capabilities mean unsupported, not enabled.
 
+
+## Passive display coverage
+
+The TypeScript SDK exports `projectDashboardCoverage(snapshot, nowMs)` for a dashboard response already received by the app. It is a pure display helper: it does not fetch another snapshot, start an agent, read external history, or change any readiness, storage, or account state.
+
+- The `sessions` view reports `totalLocal`, `shownLocal`, and `notShownLocal` separately. `reported_complete` means the returned distinct rows match the reported local registry count; `reported_capped` means the documented 1,000-row cap hides more local sessions. An unexpectedly shorter list is `reported_partial`, even if it shows zero rows. Missing or inconsistent counts/rows are not a reported empty registry. No result establishes completeness of saved-only history or proves a task finished. Do not recalculate full-registry agent counts from the displayed subset.
+- `resourceSample` reports the source `sampledAtMs`, estimated `ageMs`, and per-metric `reportedPercent` independently. A measured zero stays zero; missing or invalid values stay null. If there is no valid sample timestamp, the helper exposes no measured percentages. `values` distinguishes all, partial, or no usable metrics, even when a sampling attempt was recent. A finite reported CPU percentage is not clamped to 100; the container CPU calculation is separate from the memory and disk ratios.
+- The helper compares the supplied UI epoch-millisecond time with the **source** sample timestamp. The 30-second recent-sample window is a display convention (Core samples approximately every ten seconds), not a Core readiness threshold. Repeated HTTP reads do not reset the sample age. An invalid comparison clock or a sample from the future leaves age unknown; clock skew can affect estimated age. A stale sample retains its reported values as stale, not live. No coverage label verifies connectivity, inference availability, quota, spend, external persistence, or backup.
+- Only the documented v1 summary is projected. The raw `dashboard()` response remains unchanged; the helper does not copy summary IDs, titles, prompts, or other payload text into the returned view.
+
 ## Metric history
 
 Core no longer serves `GET /v1/metrics` (ADR 0232). When an external API is configured, Core uploads diagnostics. The managed website is documented as charting its uploaded `resources` in `cloudroom_metrics`: 30-second, 5-minute, 30-minute or 3-hour buckets for 1h, 24h, 7d or 30d, with CPU/memory averages and peaks, last bytes and agent counts, and `gap` over 30 seconds. The receiving service controls historical storage and aggregation; Core's dashboard reads only its cached live resource sample and does not verify that remote store.

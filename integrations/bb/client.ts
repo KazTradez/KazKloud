@@ -78,6 +78,116 @@ export type SessionSummary = {
   last_activity_ms: number | null;
 };
 
+/** Passive presentation of the already received v1 dashboard summary. The
+ * list covers only the reported local registry, not remote saved history. */
+export type DashboardCoverage = {
+  schema: "v1" | "unknown";
+  sessions: {
+    kind: "reported_complete" | "reported_capped" | "reported_partial" | "unknown" | "inconsistent";
+    totalLocal: number | null;
+    shownLocal: number | null;
+    notShownLocal: number | null;
+  };
+  resourceSample: {
+    /** Age is a UI estimate, separately from whether any value was measured. */
+    freshness: "recent_sample" | "stale_sample" | "age_unknown" | "not_sampled" | "inconsistent";
+    sampledAtMs: number | null;
+    ageMs: number | null;
+    values: "all" | "partial" | "none";
+    reportedPercent: { cpu: number | null; memory: number | null; disk: number | null };
+  };
+};
+
+const DASHBOARD_LOCAL_LIMIT = 1000;
+// Core normally samples about every ten seconds. Thirty seconds is only a
+// conservative display window, not a health evaluation or runtime deadline.
+const DASHBOARD_RECENT_SAMPLE_MS = 30_000;
+
+function dashboardObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+function dashboardCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function dashboardSessions(payload: Record<string, unknown>): DashboardCoverage["sessions"] {
+  const totalLocal = dashboardCount(payload.sessionCount);
+  let shownLocal: number | null = null;
+  let inconsistent = payload.sessionCount != null && totalLocal === null;
+  if (Array.isArray(payload.sessions)) {
+    if (payload.sessions.length > DASHBOARD_LOCAL_LIMIT) {
+      inconsistent = true;
+    } else {
+      const ids = new Set<string>();
+      for (const row of payload.sessions) {
+        const id = dashboardObject(row)?.id;
+        // IDs establish only distinct summary rows. Never return or use them
+        // as operation targets, and bound work to the documented row cap.
+        if (typeof id !== "string" || !id.trim() || ids.has(id)) {
+          inconsistent = true;
+          break;
+        }
+        ids.add(id);
+      }
+      if (ids.size === payload.sessions.length) shownLocal = ids.size;
+    }
+  } else if (payload.sessions != null) {
+    inconsistent = true;
+  }
+  if (inconsistent || (totalLocal !== null && shownLocal !== null && shownLocal > totalLocal)) {
+    return { kind: "inconsistent", totalLocal, shownLocal, notShownLocal: null };
+  }
+  if (totalLocal === null || shownLocal === null) {
+    return { kind: "unknown", totalLocal, shownLocal, notShownLocal: null };
+  }
+  const kind = shownLocal === totalLocal ? "reported_complete"
+    : shownLocal === DASHBOARD_LOCAL_LIMIT ? "reported_capped" : "reported_partial";
+  return { kind, totalLocal, shownLocal, notShownLocal: totalLocal - shownLocal };
+}
+
+function dashboardResourceSample(payload: Record<string, unknown>, nowMs: number): DashboardCoverage["resourceSample"] {
+  const resources = dashboardObject(payload.resources);
+  const reportedPercent: DashboardCoverage["resourceSample"]["reportedPercent"] = { cpu: null, memory: null, disk: null };
+  const unavailable = (freshness: DashboardCoverage["resourceSample"]["freshness"]): DashboardCoverage["resourceSample"] =>
+    ({ freshness, sampledAtMs: null, ageMs: null, values: "none", reportedPercent });
+  const sampledAtMs = dashboardCount(payload.sampledAt);
+  if (sampledAtMs === null) {
+    if (payload.sampledAt === undefined) return unavailable("age_unknown");
+    if (payload.sampledAt !== null || (payload.resources != null && resources === null)
+      || (resources !== null && [resources.cpu, resources.memory, resources.disk].some(value => value != null))) {
+      return unavailable("inconsistent");
+    }
+    return unavailable("not_sampled");
+  }
+  const percentage = (value: unknown, maximum = Infinity): number | null =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= maximum ? value : null;
+  // Core's cgroup CPU calculation is not clamped to 100. Retain a finite
+  // reported value rather than inventing a different measurement.
+  reportedPercent.cpu = percentage(resources?.cpu);
+  reportedPercent.memory = percentage(resources?.memory, 100);
+  reportedPercent.disk = percentage(resources?.disk, 100);
+  const measured = Object.values(reportedPercent).filter(value => value !== null).length;
+  const values = measured === 3 ? "all" : measured ? "partial" : "none";
+  // The reader's clock and Core's clock may not agree. Do not clamp a future
+  // sample to age zero or treat the latest HTTP read as a new measurement.
+  const ageMs = dashboardCount(nowMs) !== null && nowMs >= sampledAtMs ? nowMs - sampledAtMs : null;
+  const freshness = ageMs === null ? "age_unknown"
+    : ageMs > DASHBOARD_RECENT_SAMPLE_MS ? "stale_sample" : "recent_sample";
+  return { freshness, sampledAtMs, ageMs, values, reportedPercent };
+}
+
+/** Pure display helper; accepts parsed JSON already returned by dashboard().
+ * Does not fetch, use credentials, mutate the input, or grant any authority. */
+export function projectDashboardCoverage(snapshot: unknown, nowMs: number): DashboardCoverage {
+  const payload = dashboardObject(snapshot);
+  if (payload?.version !== 1) {
+    return { schema: "unknown", sessions: dashboardSessions({}), resourceSample: dashboardResourceSample({}, nowMs) };
+  }
+  return { schema: "v1", sessions: dashboardSessions(payload), resourceSample: dashboardResourceSample(payload, nowMs) };
+}
+
 const rejectionMessages: Record<string, string> = {
   cursor_auth_required: "Connect your Cursor account to use Cursor in Cloud. Your prompt is saved.",
   cursor_auth_unavailable: "Could not verify the cloud Cursor account. Check the connection and try again.",

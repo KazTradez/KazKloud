@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CloudroomClient, CloudroomConnectionError, CloudroomError, UPLOAD_PART } from "./client.ts";
+import * as clientSdk from "./client.ts";
 
 test("the SDK advertises only reviewed patched Node LTS lines", () => {
   const manifest = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
@@ -870,5 +871,121 @@ test("temporary dashboard refusals promise no automatic retry or sandbox wake", 
     }
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+// Pure, synthetic dashboard display tests. No client instantiation or fetch.
+function dashboardCoverage(snapshot: unknown, nowMs = 1_000_000) {
+  assert.equal(typeof clientSdk.projectDashboardCoverage, "function", "SDK supplies a passive display projection");
+  return clientSdk.projectDashboardCoverage(snapshot, nowMs);
+}
+const syntheticRows = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `cr_fixture_${n}` }));
+
+test("dashboard coverage distinguishes reported complete and truly empty local lists", () => {
+  const p = dashboardCoverage({ version: 1, sessionCount: 2, sessions: syntheticRows(2) });
+  assert.deepEqual(p.sessions, { kind: "reported_complete", totalLocal: 2, shownLocal: 2, notShownLocal: 0 });
+  const empty = dashboardCoverage({ version: 1, sessionCount: 0, sessions: [] });
+  assert.deepEqual(empty.sessions, { kind: "reported_complete", totalLocal: 0, shownLocal: 0, notShownLocal: 0 });
+});
+
+test("dashboard coverage identifies the exact 1000-row cap without exposing rows", () => {
+  const p = dashboardCoverage({ version: 1, sessionCount: 1320, sessions: syntheticRows(1000) });
+  assert.deepEqual(p.sessions, { kind: "reported_capped", totalLocal: 1320, shownLocal: 1000, notShownLocal: 320 });
+  assert(!JSON.stringify(p).includes("cr_fixture_"));
+  const atCap = dashboardCoverage({ version: 1, sessionCount: 1000, sessions: syntheticRows(1000) });
+  assert.equal(atCap.sessions.kind, "reported_complete");
+});
+
+test("dashboard coverage never mistakes an unexpectedly short or unknown list for empty", () => {
+  for (const [total, shown] of [[5, 0], [1020, 2], [10, 2]]) {
+    const p = dashboardCoverage({ version: 1, sessionCount: total, sessions: syntheticRows(shown) });
+    assert.deepEqual(p.sessions, { kind: "reported_partial", totalLocal: total, shownLocal: shown, notShownLocal: total - shown });
+  }
+  const countMissing = dashboardCoverage({ version: 1, sessions: [] });
+  assert.deepEqual(countMissing.sessions, { kind: "unknown", totalLocal: null, shownLocal: 0, notShownLocal: null });
+  const listMissing = dashboardCoverage({ version: 1, sessionCount: 0 });
+  assert.deepEqual(listMissing.sessions, { kind: "unknown", totalLocal: 0, shownLocal: null, notShownLocal: null });
+});
+
+test("dashboard coverage refuses a contradictory count or duplicate/malformed summary IDs", () => {
+  const invalid = [
+    { sessionCount: 1, sessions: syntheticRows(2) },
+    { sessionCount: 2, sessions: [{ id: "same" }, { id: "same" }] },
+    { sessionCount: 1, sessions: [{ id: "  " }] },
+    { sessionCount: 1, sessions: [null] },
+    { sessionCount: 1001, sessions: syntheticRows(1001) },
+    { sessionCount: -1, sessions: [] },
+    { sessionCount: 0.5, sessions: [] },
+    { sessionCount: "0", sessions: [] },
+    { sessionCount: 0, sessions: {} },
+  ];
+  for (const payload of invalid) {
+    const p = dashboardCoverage({ version: 1, ...payload });
+    assert.equal(p.sessions.kind, "inconsistent");
+    assert.equal(p.sessions.notShownLocal, null);
+  }
+});
+
+test("dashboard coverage keeps unmeasured and missing resource data unknown, not zero", () => {
+  const unknown = { cpu: null, memory: null, disk: null };
+  const unmeasured = dashboardCoverage({ version: 1, sampledAt: null, resources: unknown });
+  assert.deepEqual(unmeasured.resourceSample, { freshness: "not_sampled", sampledAtMs: null, ageMs: null, values: "none", reportedPercent: unknown });
+  const missing = dashboardCoverage({ version: 1, resources: { cpu: 0, memory: 0, disk: 0 } });
+  assert.equal(missing.resourceSample.freshness, "age_unknown");
+  assert.deepEqual(missing.resourceSample.reportedPercent, unknown);
+  const contradictory = dashboardCoverage({ version: 1, sampledAt: null, resources: { cpu: 0, memory: null, disk: null } });
+  assert.equal(contradictory.resourceSample.freshness, "inconsistent");
+  assert.deepEqual(contradictory.resourceSample.reportedPercent, unknown);
+  const zero = dashboardCoverage({ version: 1, sampledAt: 990_000, resources: { cpu: 0, memory: 0, disk: 0 } });
+  assert.equal(zero.resourceSample.values, "all");
+  assert.deepEqual(zero.resourceSample.reportedPercent, { cpu: 0, memory: 0, disk: 0 });
+});
+
+test("dashboard coverage validates resource values independently without clamping measured cgroup CPU", () => {
+  const partial = dashboardCoverage({ version: 1, sampledAt: 990_000, resources: { cpu: 110, memory: 101, disk: 0 } });
+  assert.equal(partial.resourceSample.values, "partial");
+  assert.deepEqual(partial.resourceSample.reportedPercent, { cpu: 110, memory: null, disk: 0 });
+  const unusable = dashboardCoverage({ version: 1, sampledAt: 990_000, resources: { cpu: Infinity, memory: -1, disk: "0" } });
+  assert.equal(unusable.resourceSample.values, "none");
+  assert.deepEqual(unusable.resourceSample.reportedPercent, { cpu: null, memory: null, disk: null });
+  // A recent sampling attempt can itself report no usable metric values.
+  assert.equal(unusable.resourceSample.freshness, "recent_sample");
+});
+
+test("dashboard coverage separates sample age from fresh reads and clock uncertainty", () => {
+  const snapshot = { version: 1, sampledAt: 970_000, resources: { cpu: 4, memory: 50, disk: 20 } };
+  const recent = dashboardCoverage(snapshot, 1_000_000);
+  assert.equal(recent.resourceSample.freshness, "recent_sample");
+  assert.equal(recent.resourceSample.ageMs, 30_000);
+  const stale = dashboardCoverage(snapshot, 1_000_001);
+  assert.equal(stale.resourceSample.freshness, "stale_sample");
+  assert.equal(stale.resourceSample.sampledAtMs, 970_000);
+  assert.deepEqual(stale.resourceSample.reportedPercent, recent.resourceSample.reportedPercent);
+  for (const clock of [969_999, -1, NaN, Infinity]) {
+    const p = dashboardCoverage(snapshot, clock);
+    assert.equal(p.resourceSample.freshness, "age_unknown");
+    assert.equal(p.resourceSample.ageMs, null);
+    assert.equal(p.resourceSample.reportedPercent.cpu, 4);
+  }
+  const invalidStamp = dashboardCoverage({ ...snapshot, sampledAt: "970000" });
+  assert.equal(invalidStamp.resourceSample.freshness, "inconsistent");
+  assert.equal(invalidStamp.resourceSample.reportedPercent.cpu, null);
+});
+
+test("dashboard coverage is an inert display view, does not copy unrecognized schema or payload text", () => {
+  const fixture = Object.freeze({ version: 1, sessionCount: 1, sessions: Object.freeze([
+    Object.freeze({ id: "cr_fixture", title: "synthetic private title", unexpected: "synthetic credential marker" }),
+  ]), runtime: { ready: true }, agents: { working: 999 }, resources: { cpu: 0, memory: 0, disk: 0 }, sampledAt: 1_000_000 });
+  const before = JSON.stringify(fixture);
+  const p = dashboardCoverage(fixture);
+  assert.equal(JSON.stringify(fixture), before);
+  const display = JSON.stringify(p);
+  for (const field of ["synthetic private title", "synthetic credential marker", "cr_fixture", "runtime", "agents"]) assert(!display.includes(field));
+  for (const bad of [null, [], {}, { ...fixture, version: 2 }]) {
+    const unknown = dashboardCoverage(bad);
+    assert.equal(unknown.schema, "unknown");
+    assert.equal(unknown.sessions.kind, "unknown");
+    assert.equal(unknown.resourceSample.freshness, "age_unknown");
+    assert.deepEqual(unknown.resourceSample.reportedPercent, { cpu: null, memory: null, disk: null });
   }
 });
