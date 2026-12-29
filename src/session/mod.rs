@@ -8,6 +8,7 @@ pub mod automation;
 mod catalog;
 mod guard;
 pub(crate) mod history;
+mod history_status;
 mod prompt;
 pub mod report;
 mod sleep;
@@ -265,7 +266,8 @@ struct Local {
     // Status snapshots must not clone the potentially large replay index.
     sequences: BTreeMap<String, Vec<u64>>,
     changed: watch::Sender<u64>,
-    database_available: bool,
+    // Outcome of the latest external upload call in this process; None before any attempt.
+    last_upload_result: Option<bool>,
     // Set by a drain before the sandbox stops; refuses new work until released.
     draining: bool,
     // The journal position of the latest replay snapshot (or failed attempt).
@@ -473,8 +475,16 @@ impl Manager {
 
     pub fn saving(&self) -> Value {
         let local = self.local.lock().unwrap();
+        let pending_records = local.journal.last() - local.journal.saved();
+        let external = history_status::external_history_status(
+            self.history.saves_externally(),
+            pending_records,
+            local.last_upload_result,
+        );
         json!({"locally_recorded_through":local.journal.last(),"externally_saved_through":local.journal.saved(),
-            "pending_records":local.journal.last()-local.journal.saved(),"last_upload_succeeded":local.database_available})
+            "pending_records":pending_records,"last_upload_succeeded":local.last_upload_result.unwrap_or(false),
+            "history_mode":external.mode,"external_pending_records":external.pending_records,
+            "last_remote_upload_succeeded":external.last_remote_upload_succeeded})
     }
 
     pub async fn records(&self, session: &str, after: u64) -> Result<Vec<Record>> {

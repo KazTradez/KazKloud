@@ -15,10 +15,20 @@ The SDK supports Node.js 22.24.0+ in the 22.x LTS line and 24.24.0+ in the 24.x 
 
 ## Health and discovery
 
-- `GET /v1/health`: service status and disk safety snapshot.
+- `GET /v1/health`: service status, `saving` metadata (below), and disk safety snapshot. Use `/v1/ready` for local write readiness; the health endpoint is a liveness read.
 - `GET /v1/ready`: `200` with `{ "ready": true }` only while Core is not stopping, storage is not blocked and the local journal is writable; otherwise `503` with `{ "ready": false }`. It does not contact the external history API or verify uploads.
 - `GET /v1/capabilities`: feature flags, plus each configured harness with its models, reasoning levels and options.
 - `GET /v1/dashboard`: safe machine and session summaries for dashboards ([dashboard API](dashboard.md)).
+
+### Saved-history status
+
+The `saving` object in health and accepted commands reports the local journal position and the external upload cursor. These fields do not make an external request:
+
+- `history_mode`: `local_only` or `external` from Core's configured history mode. Older cores omit this field; the mode is then unknown.
+- `locally_recorded_through` and `externally_saved_through`: local sequence and the most recent locally persisted external acknowledgement. Neither proves an independent backup.
+- `external_pending_records`: the sequence gap in external mode, or `null` in local-only mode (no upload is configured). A gap may include externally received records whose acknowledgement was not persisted.
+- `last_remote_upload_succeeded`: `null` before any external upload attempt in this process or in local-only mode; otherwise a boolean reporting the latest external upload call's outcome. A successful call does not prove that the local acknowledgement was persisted, remote retention is guaranteed, or backup or transport protection has been verified.
+- Legacy `pending_records` remains the sequence gap in both modes; legacy `last_upload_succeeded` remains `false` before an attempt. Clients should prefer the explicit mode and external-only fields when available, not interpret local-only history as an upload failure.
 
 ## Sessions
 

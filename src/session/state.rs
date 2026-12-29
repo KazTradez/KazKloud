@@ -84,7 +84,7 @@ impl Local {
             sessions: BTreeMap::new(),
             sequences: BTreeMap::new(),
             changed,
-            database_available: false,
+            last_upload_result: None,
             draining: false,
             snapshot_at: 0,
         };

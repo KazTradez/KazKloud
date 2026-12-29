@@ -266,7 +266,7 @@ impl Manager {
                 let started = Instant::now();
                 let result = manager.history.upload(&batch).await;
                 let mut local = manager.local.lock().unwrap();
-                local.database_available = result.is_ok();
+                local.last_upload_result = Some(result.is_ok());
                 let ack_failed = result.is_ok()
                     && local
                         .journal
