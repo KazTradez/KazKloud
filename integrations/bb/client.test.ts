@@ -840,3 +840,35 @@ test("session streams match the media type, not its case or parameters", async (
     await assert.rejects(first(), /Expected a Cloudroom event stream/);
   }
 });
+
+test("temporary dashboard refusals promise no automatic retry or sandbox wake", async () => {
+  // Stub transport completely: no HTTP server, connection, actual token or core.
+  const originalFetch = globalThis.fetch;
+  const client = new CloudroomClient({ url: "https://fixture.invalid", token: "fixture-only" });
+  try {
+    for (const [code, expected] of [
+    ["storage_blocked", "Cloud storage is blocking new work. Retry when storage permits work."],
+    ["service_stopping", "Cloud service is stopping. Retry when the service is available again."],
+    ["service_draining", "The cloud sandbox is going to sleep. Retry when the sandbox is available again."],
+    ["model_catalog_unavailable", "Cloud model discovery is unavailable. Retry when discovery is available again."],
+    ] as const) {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls += 1;
+        return Response.json({ code }, { status: 409 });
+      };
+      await assert.rejects(client.dashboard(), (error: unknown) => {
+        assert(error instanceof CloudroomError);
+        assert.equal(error.status, 409);
+        assert.equal(error.code, code);
+        assert.equal(error.retryable, true);
+        assert.equal(error.message, expected);
+        assert.doesNotMatch(error.message, /will (?:retry|wake)/i);
+        return true;
+      });
+      assert.equal(calls, 1, "the SDK has not retried or woken anything");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
