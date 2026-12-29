@@ -989,3 +989,56 @@ test("dashboard coverage is an inert display view, does not copy unrecognized sc
     assert.deepEqual(unknown.resourceSample.reportedPercent, { cpu: null, memory: null, disk: null });
   }
 });
+
+// Pure receipt display fixture. Pass only a state; no client, connection,
+// request ID, private input, operation or provider is involved.
+function receiptPresentation(state: unknown) {
+  assert.equal(typeof clientSdk.projectReceiptPresentation, "function", "SDK supplies a passive receipt display helper");
+  const display = clientSdk.projectReceiptPresentation(state);
+  assert.deepEqual(Object.keys(display), ["kind", "label", "detail"]);
+  return display;
+}
+
+test("receipt presentation separates local acceptance, delivery, legacy activity and recorded completion", () => {
+  const accepted = receiptPresentation("accepted");
+  assert.equal(accepted.kind, "accepted");
+  assert.equal(accepted.label, "Accepted locally");
+  assert.match(accepted.detail, /not delivery or completion/);
+  const delivered = receiptPresentation("delivered");
+  assert.equal(delivered.kind, "delivered");
+  assert.match(delivered.detail, /outcome is not yet reported/);
+  const running = receiptPresentation("running");
+  assert.equal(running.kind, "running");
+  assert.match(running.detail, /not a final outcome/);
+  const completed = receiptPresentation("completed");
+  assert.equal(completed.kind, "completed");
+  assert.equal(completed.label, "Command completed");
+  assert.match(completed.detail, /does not verify the task result or external effects/);
+});
+
+test("receipt presentation distinguishes failed and interrupted receipts from unknown outcomes without inferring rollback", () => {
+  assert.equal(receiptPresentation("failed").kind, "failed");
+  assert.match(receiptPresentation("failed").detail, /does not establish whether external effects occurred/);
+  assert.equal(receiptPresentation("interrupted").kind, "interrupted");
+  assert.match(receiptPresentation("interrupted").detail, /does not establish that earlier effects were undone/);
+  const uncertain = receiptPresentation("unknown");
+  assert.equal(uncertain.kind, "uncertain");
+  assert.match(uncertain.detail, /Neither success nor failure is confirmed/);
+  const restart = receiptPresentation("unknown_after_restart");
+  assert.equal(restart.kind, "uncertain");
+  assert.equal(restart.label, "Outcome unknown after restart");
+});
+
+test("receipt presentation never repeats unsupported receipt state or private metadata", () => {
+  const fallback = receiptPresentation(undefined);
+  assert.deepEqual(fallback, { kind: "unrecognized", label: "Receipt state unavailable", detail: "No recognized receipt state to display." });
+  for (const state of [null, "", "completed ", "COMPLETED", "private-fixture-marker", "__proto__", "toString",
+    ["completed"], { state: "completed", input: "private-fixture-marker" }, 202, true]) {
+    const display = receiptPresentation(state);
+    assert.deepEqual(display, fallback);
+    assert(!JSON.stringify(display).includes("private-fixture-marker"));
+  }
+  const fresh = receiptPresentation("accepted");
+  fresh.label = "local mutated fixture";
+  assert.equal(receiptPresentation("accepted").label, "Accepted locally");
+});

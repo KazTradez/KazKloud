@@ -45,6 +45,39 @@ export type Receipt = {
   workspace?: { id: string; path: string };
   error?: string;
 };
+/** Text-only interpretation of an already received receipt's state. Nothing
+ * here establishes request ownership, execution authority or retry safety. */
+export type ReceiptPresentation = {
+  kind: "accepted" | "delivered" | "running" | "completed" | "interrupted" | "failed" | "uncertain" | "unrecognized";
+  label: string;
+  detail: string;
+};
+
+/** Pure presentation: pass receipt.state from an independently matched
+ * receipt. Do not use this view to decide whether to dispatch or retry. */
+export function projectReceiptPresentation(state: unknown): ReceiptPresentation {
+  switch (state) {
+    case "accepted":
+      return { kind: "accepted", label: "Accepted locally", detail: "Local acceptance is recorded, not delivery or completion." };
+    case "delivered":
+      return { kind: "delivered", label: "Delivered", detail: "Delivery is recorded; the command outcome is not yet reported." };
+    case "running":
+      return { kind: "running", label: "Reported running", detail: "The receipt reports activity, not a final outcome." };
+    case "completed":
+      return { kind: "completed", label: "Command completed", detail: "Command completion is recorded; this alone does not verify the task result or external effects." };
+    case "interrupted":
+      return { kind: "interrupted", label: "Command interrupted", detail: "Interruption is recorded; this does not establish that earlier effects were undone." };
+    case "failed":
+      return { kind: "failed", label: "Command failed", detail: "Failure is recorded; this does not establish whether external effects occurred." };
+    case "unknown":
+      return { kind: "uncertain", label: "Outcome unknown", detail: "No outcome is established by this receipt. Neither success nor failure is confirmed." };
+    case "unknown_after_restart":
+      return { kind: "uncertain", label: "Outcome unknown after restart", detail: "The recorded state does not establish the outcome of work interrupted by restart." };
+    default:
+      return { kind: "unrecognized", label: "Receipt state unavailable", detail: "No recognized receipt state to display." };
+  }
+}
+
 export type Acceptance = { session_id: string; receipt: Receipt; saving: Json };
 export type SessionRecord = {
   sequence: number;

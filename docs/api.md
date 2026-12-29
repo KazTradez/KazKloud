@@ -11,6 +11,7 @@ The SDK supports Node.js 22.24.0+ in the 22.x LTS line and 24.24.0+ in the 24.x 
 - **Request IDs:** every command carries a `request_id` of 1–64 letters, digits, `_` or `-`. Retrying an ID returns the same receipt and never repeats work. Reusing an ID for different content returns `request_conflict`.
 - **Session IDs** are `cr_` plus the start request's ID. `POST /v1/sessions` with `request_id: "demo"` creates `cr_demo`.
 - **Receipts** move from `accepted` to `delivered`, then end as `completed`, `interrupted`, `failed`, `unknown` or `unknown_after_restart`. Uncertain work is never resent.
+  For UI text only, the SDK's pure `projectReceiptPresentation(receipt.state)` returns a fixed `kind`, `label`, and `detail` for an independently matched receipt. It distinguishes local acceptance and delivery from command completion, interrupted or failed work from rollback, and uncertain outcomes from unrecognized states; the legacy `running` state is displayed without claiming completion. It does not establish task success, remote history persistence, external effects, ownership, permission to execute, or retry safety. No request IDs, inputs, server errors, or unknown state text are copied; existing receipt and command behavior is unchanged.
 - **Limits:** JSON bodies up to 64 KiB, prompt text up to 32,768 bytes. Check `GET /v1/capabilities` before using optional features; a missing flag means unsupported.
 
 ## Health and discovery
