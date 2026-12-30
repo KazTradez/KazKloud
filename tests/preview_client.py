@@ -4,6 +4,7 @@ import contextlib
 from http.server import BaseHTTPRequestHandler
 import http.client
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -81,6 +82,59 @@ class PrivateConfigTests(unittest.TestCase):
             with patch.object(preview, 'PRIVATE_JSON_LIMIT', 32, create=True):
                 with self.assertRaisesRegex(ValueError, 'too large'):
                     preview.private_json(path)
+
+    def test_ambiguous_preview_config_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for text in ('{"fixture":1,"fixture":2}', '{"nested":{"value":1,"value":2}}',
+                         '{"number":NaN}', '{"number":Infinity}', '{"number":1e999}'):
+                with self.subTest(text=text):
+                    path = self.private_file(folder, 'config.json', text)
+                    with self.assertRaisesRegex(ValueError, 'unambiguous UTF-8 JSON') as error:
+                        preview.private_json(path)
+                    self.assertNotIn('fixture', str(error.exception))
+            valid = self.private_file(folder, 'config.json', '{"number":1.5,"nested":{"ok":true}}')
+            self.assertEqual(preview.private_json(valid), {'number': 1.5, 'nested': {'ok': True}})
+
+    def test_configuration_changed_during_read_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.private_file(Path(directory), 'config.json', '{"old":true}')
+            before = path.stat()
+            fields = ('st_dev', 'st_ino', 'st_size', 'st_mode', 'st_uid', 'st_mtime_ns', 'st_ctime_ns')
+            changed = SimpleNamespace(**{key: getattr(before, key) for key in fields})
+            changed.st_mtime_ns += 1
+            with patch.object(preview.os, 'fstat', side_effect=[before, changed]):
+                with self.assertRaisesRegex(ValueError, 'changed during reading'):
+                    preview.private_json(path)
+
+    def test_save_refuses_nonfinite_numbers_and_preserves_existing_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = self.private_file(folder, 'config.json', '{"old":true}')
+            for number in (float('nan'), float('inf'), -float('inf')):
+                with self.subTest(number=number):
+                    with self.assertRaises(ValueError):
+                        preview.save(path, {'number': number})
+                    self.assertEqual(preview.private_json(path), {'old': True})
+                    self.assertEqual(list(folder.iterdir()), [path])
+
+    def test_save_refuses_keys_that_serialize_to_duplicate_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = self.private_file(folder, 'config.json', '{"old":true}')
+            with self.assertRaisesRegex(ValueError, 'unambiguous UTF-8 JSON'):
+                preview.save(path, {1: 'fixture', '1': 'other'})
+            self.assertEqual(preview.private_json(path), {'old': True})
+            self.assertEqual(list(folder.iterdir()), [path])
+
+    def test_control_receipts_reject_ambiguous_or_non_utf8_json(self):
+        for raw in (b'{"ready":false,"ready":true}', b'{"x":1e999}', b'{"x":NaN}',
+                    '{"ok":true}'.encode('utf-16'), b'{"x":"' + bytes([255]) + b'"}', b'{"x":"\\q"}'):
+            with self.subTest(raw=raw), patch.object(preview.OPENER, 'open', return_value=io.BytesIO(raw)):
+                with self.assertRaisesRegex(ValueError, 'unambiguous UTF-8 JSON'):
+                    preview.control('https://fixture.invalid', None, 'GET', {})
+        with patch.object(preview.OPENER, 'open', return_value=io.BytesIO(b'{"ready":true}')):
+            self.assertEqual(preview.control('https://fixture.invalid', None, 'GET', {}), {'ready': True})
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'Unix FIFO required')
     def test_owner_only_fifo_cannot_hang_the_configuration_reader(self):
