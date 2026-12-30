@@ -11,6 +11,7 @@ import http.server
 import io
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -34,6 +35,33 @@ import uuid
 PRIVATE_JSON_LIMIT = 1024 * 1024
 
 
+def strict_json(raw):
+    # Explicit JSON interoperability rules for standalone preview metadata
+    # and control receipts. Do not disclose input contents in diagnostics.
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate JSON member')
+            result[key] = value
+        return result
+
+    def finite_float(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError('non-finite JSON number')
+        return value
+
+    def reject_constant(_text):
+        raise ValueError('non-finite JSON number')
+
+    try:
+        return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
+                          parse_float=finite_float, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        raise ValueError('Preview data must be unambiguous UTF-8 JSON') from None
+
+
 def private_json(path):
     # Open without waiting on a FIFO, then check the same descriptor whose
     # contents will be parsed. These tiny configuration files must be objects.
@@ -48,7 +76,11 @@ def private_json(path):
             raw = file.read(PRIVATE_JSON_LIMIT + 1)
         if len(raw) > PRIVATE_JSON_LIMIT:
             raise ValueError('Preview configuration is too large')
-        value = json.loads(raw.decode('utf-8'))
+        after = os.fstat(fd)
+        fields = ('st_dev', 'st_ino', 'st_size', 'st_mode', 'st_uid', 'st_mtime_ns', 'st_ctime_ns')
+        if len(raw) != info.st_size or any(getattr(info, key) != getattr(after, key) for key in fields):
+            raise ValueError('Preview configuration changed during reading')
+        value = strict_json(raw)
         if not isinstance(value, dict):
             raise ValueError('Preview configuration must be a JSON object')
         return value
@@ -60,9 +92,10 @@ def save(path, value):
     path = Path(path)
     if not isinstance(value, dict):
         raise ValueError('Preview configuration must be a JSON object')
-    data = json.dumps(value).encode('utf-8')
+    data = json.dumps(value, allow_nan=False).encode('utf-8')
     if len(data) > PRIVATE_JSON_LIMIT:
         raise ValueError('Preview configuration is too large')
+    strict_json(data)  # Also reject keys made identical by JSON serialization.
     # Never truncate a predictable pre-existing temporary file (including a
     # hardlink). mkstemp creates an exclusive, mode-0600 file beside the target.
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '-', suffix='.pending', dir=path.parent)
@@ -96,7 +129,7 @@ def control(url, body, method, headers, timeout=5):
             raw = response.read(256 * 1024 + 1)
             if len(raw) > 256 * 1024:
                 raise ValueError('Preview response is too large')
-            return json.loads(raw)
+            return strict_json(raw)
     except urllib.error.HTTPError as error:
         error.close()
         raise ControlError(error.code) from None
