@@ -203,6 +203,32 @@ sys.exit(1)
             self.assertEqual(list(folder.iterdir()), [target])
 
 
+class UnicodeReceiptTests(unittest.TestCase):
+    def test_unpaired_surrogates_refused_without_input_echo(self):
+        for raw in (br'{"fixture":"\ud800"}', br'{"fixture":"\udfff"}',
+                    br'{"nested":[{"\udc00":"fixture"}]}',
+                    br'{"nested":["\ud800x"]}', br'["\udfff"]'):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, 'unambiguous UTF-8 JSON') as error:
+                    preview.strict_json(raw)
+                self.assertNotIn('fixture', str(error.exception))
+
+    def test_valid_multilingual_and_paired_escape_preserved(self):
+        raw = br'{"\u03b1":["\ud83c\udf1f","caf\u00e9","\\ud800"]}'
+        self.assertEqual(preview.strict_json(raw), {'α': ['🌟', 'café', r'\ud800']})
+
+    def test_control_receipt_rejected_before_use(self):
+        with patch.object(preview.OPENER, 'open', return_value=io.BytesIO(br'{"ready":"\ud800"}')):
+            with self.assertRaisesRegex(ValueError, 'unambiguous UTF-8 JSON'):
+                preview.control('https://fixture.invalid', None, 'GET', {})
+
+    def test_save_refuses_invalid_unicode_before_opening_destination(self):
+        with patch.object(preview.tempfile, 'mkstemp') as opened:
+            with self.assertRaisesRegex(ValueError, 'unambiguous UTF-8 JSON'):
+                preview.save(Path('/nonexistent-fixture/config.json'), {'fixture': '\ud800'})
+            opened.assert_not_called()
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_offline_fallback_is_scoped_to_the_same_discovery_context(self):
         config = {'connectionFile': '/nonexistent-fixture/connection'}
