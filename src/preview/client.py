@@ -55,9 +55,25 @@ def strict_json(raw):
     def reject_constant(_text):
         raise ValueError('non-finite JSON number')
 
+    def unicode_strings(value):
+        # JSON escapes can decode to unpaired surrogates even when the raw
+        # bytes were valid UTF-8. Reject these in every key and string value
+        # before they enter paths, UI metadata or control requests.
+        if isinstance(value, str):
+            value.encode('utf-8')
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                unicode_strings(key)
+                unicode_strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                unicode_strings(item)
+
     try:
-        return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
-                          parse_float=finite_float, parse_constant=reject_constant)
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
+                           parse_float=finite_float, parse_constant=reject_constant)
+        unicode_strings(value)
+        return value
     except (ValueError, RecursionError):
         raise ValueError('Preview data must be unambiguous UTF-8 JSON') from None
 
