@@ -569,11 +569,52 @@ export class CloudroomClient {
     } catch (error) {
       throw new CloudroomConnectionError(`Cloudroom is unreachable: ${describe(error)}`, error);
     }
-    const value = await response.json().catch(() => null) as Record<string, unknown> | null;
-    if (!response.ok || !value) {
-      throw new CloudroomError(typeof value?.error === "string" ? value.error : `Cloudroom rejected the request (HTTP ${response.status})`, response.status);
+    if (!response.ok) {
+      // Proxies can echo credentials on auth failures; do not consume their body.
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel().catch(() => {});
+        throw new CloudroomError(`Cloudroom authentication failed (HTTP ${response.status})`, response.status);
+      }
+      const { error } = await rejection(response);
+      throw new CloudroomError(`Cloudroom rejected the request (HTTP ${response.status})${error ? `: ${error}` : ""}`, response.status);
     }
-    return value as unknown as VmRunResult;
+    if (!hasMediaType(response, "application/json")) {
+      await response.body?.cancel().catch(() => {});
+      throw new CloudroomError("Expected a Cloudroom VM JSON response");
+    }
+    // Core caps each raw stdout/stderr stream at 16 MiB; hex doubles each.
+    const maxHex = 32 * 1024 * 1024;
+    const reader = response.body?.getReader();
+    if (!reader) throw new CloudroomError("Empty Cloudroom VM response");
+    let length = 0;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const chunks: string[] = [];
+    let value: Record<string, unknown>;
+    try {
+      while (true) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
+        length += chunk.byteLength;
+        if (length > 2 * maxHex + 1024) throw new CloudroomError("Cloudroom VM response exceeds the size limit");
+        chunks.push(decoder.decode(chunk, { stream: true }));
+      }
+      chunks.push(decoder.decode());
+      value = object(JSON.parse(chunks.join("")));
+    } catch (error) {
+      if (error instanceof CloudroomError) throw error;
+      throw new CloudroomError("Incomplete or invalid Cloudroom VM response");
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    const validHex = (s: unknown): s is string =>
+      typeof s === "string" && s.length <= maxHex && s.length % 2 === 0 && !/[^a-f0-9]/i.test(s);
+    const { code, stdout, stderr, truncated } = value;
+    if (!(code === null || (typeof code === "number" && Number.isSafeInteger(code) && code >= 0 && code <= 255)) ||
+        !validHex(stdout) || !validHex(stderr) || typeof truncated !== "boolean") {
+      throw new CloudroomError("Invalid Cloudroom VM command receipt");
+    }
+    return { code, stdout, stderr, truncated };
   }
 
   async #request(

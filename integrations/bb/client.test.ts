@@ -1042,3 +1042,49 @@ test("receipt presentation never repeats unsupported receipt state or private me
   fresh.label = "local mutated fixture";
   assert.equal(receiptPresentation("accepted").label, "Accepted locally");
 });
+
+test("VM command receipts validate both output streams without accepting auth or malformed responses", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  let response: Response;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return response; });
+  const valid = { code: 0, stdout: "6162", stderr: "", truncated: false };
+  for (const value of [valid, { ...valid, code: null, truncated: true }, { ...valid, code: 255 }]) {
+    response = Response.json({ ...value, ignored: "not-receipt" });
+    assert.deepEqual(await client.runOnVm({ command: "fixture" }), value);
+  }
+  for (const value of [[], {}, { ...valid, code: "0" }, { ...valid, code: 256 },
+    { ...valid, stdout: "0" }, { ...valid, stderr: "zz" }, { ...valid, truncated: 0 }]) {
+    response = Response.json(value);
+    await assert.rejects(client.runOnVm({ command: "fixture" }), CloudroomError);
+  }
+  response = new Response(JSON.stringify(valid), { headers: { "Content-Type": "text/html" } });
+  await assert.rejects(client.runOnVm({ command: "fixture" }), /Expected a Cloudroom VM JSON response/);
+  for (const status of [401, 403]) {
+    response = Response.json({ error: "synthetic-credential-canary" }, { status });
+    await assert.rejects(client.runOnVm({ command: "fixture" }), (error: unknown) => {
+      assert(error instanceof CloudroomError);
+      assert.equal(error.status, status);
+      assert.doesNotMatch(error.message, /synthetic-credential-canary/);
+      return true;
+    });
+  }
+  assert.equal(calls, 13);
+});
+
+test("VM receipt stream is capped and cancelled before consuming unlimited output", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  const chunk = new Uint8Array(1024 * 1024);
+  let pulls = 0;
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (++pulls <= 66) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel() { cancelled = true; },
+  }), { headers: { "Content-Type": "application/json" } }));
+  await assert.rejects(client.runOnVm({ command: "fixture" }), /size limit/);
+  assert.equal(cancelled, true);
+  assert(pulls <= 66);
+});
