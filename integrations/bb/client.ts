@@ -714,7 +714,8 @@ export class CloudroomClient {
         bytes.set(chunk, offset);
         offset += chunk.length;
       }
-      return object(JSON.parse(new TextDecoder().decode(bytes)));
+      // Do not turn damaged wire bytes into valid-looking history or receipts.
+      return object(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
     } catch (error) {
       if (error instanceof CloudroomError) throw error;
       throw new CloudroomError(
@@ -1137,7 +1138,11 @@ export class CloudroomClient {
     }
     const reader = response.body?.getReader();
     if (!reader) throw new CloudroomError("Empty Cloudroom stream");
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const decode = (bytes?: Uint8Array) => {
+      try { return bytes === undefined ? decoder.decode() : decoder.decode(bytes, { stream: true }); }
+      catch { throw new CloudroomError("Invalid Cloudroom event UTF-8"); }
+    };
     let buffer = "";
     let data: string[] = [];
     let event = "";
@@ -1155,8 +1160,8 @@ export class CloudroomClient {
           options.signal.throwIfAborted();
           throw new CloudroomConnectionError("Cloudroom event stream disconnected", error);
         }).finally(() => clearTimeout(silence));
-        if (done) return;
-        buffer += decoder.decode(value, { stream: true });
+        if (done) { decode(); return; }
+        buffer += decode(value);
         if (buffer.length + frameSize > MAX_RESPONSE_BYTES)
           throw new CloudroomError("Cloudroom event exceeds the size limit");
         let newline: number;

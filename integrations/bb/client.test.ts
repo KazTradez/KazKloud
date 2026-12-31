@@ -1088,3 +1088,37 @@ test("VM receipt stream is capped and cancelled before consuming unlimited outpu
   assert.equal(cancelled, true);
   assert(pulls <= 66);
 });
+
+
+test("malformed UTF-8 is not accepted as a repaired JSON receipt", async (t) => {
+  const service = await fixture((_req, res) => {
+    const body = JSON.stringify(snapshot(3)).replace("native-1", "native-BYTE");
+    const parts = body.split("BYTE");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(Buffer.concat([Buffer.from(parts[0]), Buffer.from([0xff]), Buffer.from(parts[1])]));
+  });
+  t.after(() => service.close());
+  await assert.rejects(service.client.session("s1"), /Incomplete or invalid Cloudroom response/);
+  assert.equal(service.requests.length, 1);
+});
+
+for (const truncated of [false, true]) {
+  test(`${truncated ? "truncated" : "malformed"} UTF-8 event bytes never become successful history`, async (t) => {
+    const service = await fixture((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (truncated) {
+        res.end(Buffer.concat([Buffer.from('id: 1\nevent: record\ndata: {"text":"'), Buffer.from([0xf0, 0x9f])]));
+      } else {
+        const parts = frame(1, { text: "BYTE" }).split("BYTE");
+        res.end(Buffer.concat([Buffer.from(parts[0]), Buffer.from([0xff]), Buffer.from(parts[1])]));
+      }
+    });
+    t.after(() => service.close());
+    const found = [];
+    await assert.rejects(async () => {
+      for await (const item of service.client.stream("s1", { signal: AbortSignal.timeout(1000) })) found.push(item);
+    }, /Invalid Cloudroom event UTF-8/);
+    assert.equal(found.length, 0);
+    assert.equal(service.requests.length, 1);
+  });
+}
