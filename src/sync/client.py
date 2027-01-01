@@ -338,6 +338,36 @@ def import_pi(config, connection, folder):
     return result
 
 
+
+def read_sync_baseline(path):
+    # A missing leaf is first-run state; a damaged or dangling leaf is not.
+    # private_json opens without following links, so do not use exists() to
+    # decide whether an old baseline is safe to replace.
+    try:
+        previous = private_json(path)
+    except FileNotFoundError:
+        return {'base': {}, 'cache': {}, 'conflicts': []}
+    base = previous.get('base')
+    cache = previous.get('cache', {})
+    def valid_tag(tag):
+        return isinstance(tag, str) and re.fullmatch('[a-f0-9]{64}', tag) is not None
+    if (not isinstance(base, dict) or not isinstance(cache, dict)
+            or any(tag is not None and not valid_tag(tag) for tag in base.values())):
+        raise ValueError('invalid sync baseline')
+    # Cached scan receipts can be reused by signature; refuse malformed
+    # entries before scanning or sending any writes for this root.
+    for entry in cache.values():
+        if (not isinstance(entry, dict) or not valid_tag(entry.get('tag'))
+                or entry.get('kind') not in ('file', 'symlink')
+                or type(entry.get('executable')) is not bool
+                or type(entry.get('size')) is not int or entry['size'] < 0
+                or not isinstance(entry.get('signature'), list)
+                or len(entry['signature']) != 6
+                or any(type(value) is not int for value in entry['signature'])):
+            raise ValueError('invalid sync baseline cache')
+    return previous
+
+
 def cycle(config, connection, state_dir):
     remote = Remote(connection, config['device'])
     try:
@@ -359,11 +389,15 @@ def cycle(config, connection, state_dir):
     for root in roots:
         identity = root['id']
         state_path = state_dir / (identity + '.json')
-        previous = private_json(state_path) if state_path.exists() else {'base': {}, 'cache': {}, 'conflicts': []}
+        try:
+            previous = read_sync_baseline(state_path)
+        except (OSError, ValueError):
+            details[identity] = {'state': 'offline', 'issue': 'Stored sync metadata could not be confirmed. Preserve it for recovery.'}
+            continue
         base = previous['base']
-        tree = Tree(**root['tree'])
         conflicts = []
         try:
+            tree = Tree(**root['tree'])
             local, cloud = tree.scan(previous.get('cache')), remote.scan(identity)
             skipped = local.get('skipped', []) + cloud.get('skipped', [])
             conflicts.extend(skipped)

@@ -132,5 +132,65 @@ class UploadAcknowledgmentTests(unittest.TestCase):
                 self.assertEqual(source.read_text(), "synthetic next version")
 
 
+class BaselineIsolationTests(unittest.TestCase):
+    def test_bad_baseline_is_preserved_and_unrelated_root_still_syncs(self):
+        # A malformed, insecure or dangling baseline is not first-run state.
+        # All receipts and writes are synthetic; no transport or logins.
+        cases = (
+            ("invalid-json", b'{', 0o600),
+            ("missing-base", b'{"cache":{}}', 0o600),
+            ("wrong-base-type", b'{"base":[]}', 0o600),
+            ("wrong-cache-type", b'{"base":{},"cache":[]}', 0o600),
+            ("wrong-cache-entry", b'{"base":{},"cache":{"note.txt":1}}', 0o600),
+            ("wrong-base-tag", b'{"base":{"note.txt":"invalid"}}', 0o600),
+            ("incomplete-cache-entry", b'{"base":{},"cache":{"note.txt":{}}}', 0o600),
+            ("wrong-cache-kind", json.dumps({"base": {}, "cache": {"note.txt": {"tag": "a" * 64, "kind": []}}}).encode(), 0o600),
+            ("insecure-mode", b'{"base":{}}', 0o644),
+            ("dangling-link", None, None),
+        )
+        for name, raw, mode in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                state = root / "state"; state.mkdir()
+                bad = root / "bad"; bad.mkdir()
+                good = root / "good"; good.mkdir()
+                (bad / "note.txt").write_text("synthetic bad root")
+                (good / "note.txt").write_text("synthetic healthy root")
+                baseline = state / "skills-bad.json"
+                if raw is None:
+                    baseline.symlink_to(state / "absent")
+                else:
+                    baseline.write_bytes(raw)
+                    baseline.chmod(mode)
+                config = {"device": "fixture", "roots": [
+                    {"id": "skills-bad", "tree": {"root": str(bad), "kind": "skills"}},
+                    {"id": "skills-good", "tree": {"root": str(good), "kind": "skills"}},
+                ]}
+                remote = Mock()
+                remote.json.return_value = {}
+                remote.scan.return_value = {"files": {}, "skipped": []}
+                remote.upload.return_value = {"ok": True}
+                with patch.object(client, "Remote", return_value=remote), \
+                     patch.object(client, "import_codex"), patch.object(client, "import_pi"):
+                    result = client.cycle(config, {}, state)
+                self.assertEqual(result["state"], "offline")
+                self.assertEqual(result["roots"]["skills-bad"]["state"], "offline")
+                self.assertEqual(result["roots"]["skills-good"]["state"], "synced")
+                remote.scan.assert_called_once_with("skills-good")
+                remote.upload.assert_called_once()
+                self.assertEqual(remote.upload.call_args.args[:2], ("skills-good", "note.txt"))
+                self.assertEqual(remote.json.call_args.args[1]["states"],
+                                 {"skills-bad": "offline", "skills-good": "synced"})
+                if raw is None:
+                    self.assertTrue(baseline.is_symlink())
+                    self.assertFalse((state / "absent").exists())
+                else:
+                    self.assertEqual(baseline.read_bytes(), raw)
+                    self.assertEqual(baseline.stat().st_mode & 0o777, mode)
+                self.assertEqual((bad / "note.txt").read_text(), "synthetic bad root")
+                self.assertEqual(json.loads((state / "skills-good.json").read_bytes())["base"]["note.txt"],
+                                 Tree(good).tag("note.txt"))
+
+
 if __name__ == "__main__":
     unittest.main()
