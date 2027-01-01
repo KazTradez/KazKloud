@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from files import MCP, Conflict, Tree, atomic_json, directory, excluded
+from files import MAX_FILE_BYTES, MCP, Conflict, Tree, atomic_json, directory, excluded
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -368,6 +368,23 @@ def read_sync_baseline(path):
     return previous
 
 
+def checked_scan(receipt):
+    # A present but invalid entry is not proof of a remote deletion.
+    # Validate every entry before reconciling any path in this root.
+    if (not isinstance(receipt, dict) or not isinstance(receipt.get('files'), dict)
+            or not isinstance(receipt.get('skipped'), list)
+            or any(not isinstance(path, str) or not path for path in receipt['skipped'])):
+        raise ValueError('invalid remote sync scan')
+    for path, entry in receipt['files'].items():
+        if (not isinstance(path, str) or not path or not isinstance(entry, dict)
+                or not isinstance(entry.get('tag'), str) or re.fullmatch('[a-f0-9]{64}', entry['tag']) is None
+                or entry.get('kind') not in ('file', 'symlink')
+                or type(entry.get('executable')) is not bool
+                or type(entry.get('size')) is not int or not 0 <= entry['size'] <= MAX_FILE_BYTES):
+            raise ValueError('invalid remote sync scan')
+    return receipt
+
+
 def cycle(config, connection, state_dir):
     remote = Remote(connection, config['device'])
     try:
@@ -398,7 +415,7 @@ def cycle(config, connection, state_dir):
         conflicts = []
         try:
             tree = Tree(**root['tree'])
-            local, cloud = tree.scan(previous.get('cache')), remote.scan(identity)
+            local, cloud = tree.scan(previous.get('cache')), checked_scan(remote.scan(identity))
             skipped = local.get('skipped', []) + cloud.get('skipped', [])
             conflicts.extend(skipped)
             for path in sorted(set(base) | set(local['files']) | set(cloud['files'])):

@@ -25,6 +25,8 @@ Before cleanup, stop sync and relevant writers on that device. Review the saved 
 
 Update both the core and the laptop sync helper. Stop old sync workers during rollout: an older helper can still delete its local recovery copies.
 
+The laptop rejects a malformed cloud scan before reconciling any path in that root. Only a complete scan with explicit files and skipped lists can establish remote absence. An invalid scan does not advance the stored baseline; check connectivity and the core version before retrying.
+
 A previously initialized cloud sync root that disappears is reported unavailable, never silently recreated as empty. Restore the folder and its contents or its mount before retrying. Older paired installations are handled conservatively; missing roots require recovery, not an empty replacement.
 
 ## Provisioning
