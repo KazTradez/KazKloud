@@ -410,6 +410,12 @@ def cycle(config, connection, state_dir):
                 a, b, old = (left or {}).get('tag'), (right or {}).get('tag'), base.get(path)
                 # Mac to VM only: never edit the Mac's agent configuration or copy VM code that Pi would run on the Mac.
                 push = tree.kind in MCP or identity == 'extensions-pi'
+                if path not in local['files'] and path not in cloud['files']:
+                    # Both scans confirmed absence outside skipped prefixes. A
+                    # missing baseline already means no previous tag. Do not
+                    # keep deleted filenames in every subsequent state file.
+                    base.pop(path, None)
+                    continue
                 if a == b:
                     base[path] = a
                     continue
