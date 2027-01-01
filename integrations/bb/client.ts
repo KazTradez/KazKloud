@@ -768,7 +768,16 @@ export class CloudroomClient {
     const total = sequence(value.total);
     if (value.sessions.length > Math.min(1000, total))
       throw new CloudroomError("Invalid Cloudroom session count");
-    return { total, sessions: value.sessions.map(sessionSummary) };
+    const sessions = value.sessions.map(sessionSummary);
+    const ids = new Set<string>();
+    for (const session of sessions) {
+      // A picker row must identify one actionable session, not two conflicting
+      // summaries of the same session or a target the SDK cannot address.
+      sessionPath(session.session_id);
+      if (ids.has(session.session_id)) throw new CloudroomError("Duplicate Cloudroom session ID");
+      ids.add(session.session_id);
+    }
+    return { total, sessions };
   }
   async codexAuth(action?: "login" | "cancel", id?: string, signal?: AbortSignal): Promise<CodexAuthStatus> {
     const value = await this.#json(`/v1/accounts/codex${action ? `/${action}` : ""}`, action ? { request_id: requestId(id ?? "") } : undefined, signal);

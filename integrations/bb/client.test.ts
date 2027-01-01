@@ -675,6 +675,26 @@ test("session list returns only documented summary fields and keeps total indepe
   }
 });
 
+test("session picker rejects ambiguous or unaddressable session identities without guessing", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  const row = { session_id: "s1", harness: "codex", model: null, provider: null, state: "idle",
+    workspace: null, parent_session: null, current_request: null, queued: 0, last_sequence: 0, last_activity_ms: null };
+  let response: unknown;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return Response.json(response); });
+  for (const sessions of [[row, row], [row, { ...row, state: "running", current_request: "r2" }]]) {
+    response = { total: 2, sessions };
+    await assert.rejects(client.listSessions(), /Duplicate Cloudroom session ID/);
+  }
+  for (const session_id of ["", " ", "a/b", "s1\n", "a".repeat(129)]) {
+    response = { total: 1, sessions: [{ ...row, session_id }] };
+    await assert.rejects(client.listSessions(), /valid Cloudroom session ID/);
+  }
+  response = { total: 1020, sessions: [row, { ...row, session_id: "cr_child_2-3" }] };
+  assert.deepEqual(await client.listSessions(), response);
+  assert.equal(calls, 8);
+});
+
 test("both attachment paths apply the per-kind ceiling before transfer", async (t) => {
   const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
   let calls = 0;
