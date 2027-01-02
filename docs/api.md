@@ -30,6 +30,7 @@ The `saving` object in health and accepted commands reports the local journal po
 - `external_pending_records`: the sequence gap in external mode, or `null` in local-only mode (no upload is configured). A gap may include externally received records whose acknowledgement was not persisted.
 - `last_remote_upload_succeeded`: `null` before any external upload attempt in this process or in local-only mode; otherwise a boolean reporting the latest external upload call's outcome. A successful call does not prove that the local acknowledgement was persisted, remote retention is guaranteed, or backup or transport protection has been verified.
 - Legacy `pending_records` remains the sequence gap in both modes; legacy `last_upload_succeeded` remains `false` before an attempt. Clients should prefer the explicit mode and external-only fields when available, not interpret local-only history as an upload failure.
+- The SDK's pure `projectHistorySaving(saving)` separates local-only and unknown mode from external pending/caught-up status and the last remote attempt. Inconsistent or unsafe sequence metadata is not presented as a confirmed gap. Legacy fields alone do not establish external mode. This is a display helper, not proof of independent backup, transport security or remote retention.
 
 ## Sessions
 

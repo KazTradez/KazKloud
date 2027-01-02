@@ -637,6 +637,40 @@ test("reads core status without exposing private fields as client configuration"
   assert.deepEqual(state.queue, ["p2"]);
 });
 
+test("saved history coverage separates configuration, acknowledgement and call outcome", () => {
+  const project = clientSdk.projectHistorySaving;
+  const legacy = { locally_recorded_through: 20, externally_saved_through: 0,
+    pending_records: 20, last_upload_succeeded: false };
+  assert.deepEqual(project(legacy), { mode: "unknown", status: "unknown", localThrough: 20,
+    externalThrough: null, pendingExternal: null, lastRemoteAttempt: "unknown" });
+  const local = { ...legacy, history_mode: "local_only", external_pending_records: null,
+    last_remote_upload_succeeded: null };
+  assert.deepEqual(project(local), { mode: "local_only", status: "local_only", localThrough: 20,
+    externalThrough: null, pendingExternal: null, lastRemoteAttempt: "not_applicable" });
+  assert.equal(project({ ...local, external_pending_records: 0 }).status, "inconsistent");
+  const external = { ...legacy, history_mode: "external", externally_saved_through: 17,
+    external_pending_records: 3, last_remote_upload_succeeded: true };
+  Object.freeze(external);
+  assert.deepEqual(project(external), { mode: "external", status: "reported_pending", localThrough: 20,
+    externalThrough: 17, pendingExternal: 3, lastRemoteAttempt: "succeeded" });
+  assert.equal(project({ ...external, last_remote_upload_succeeded: null }).lastRemoteAttempt, "not_attempted");
+  assert.equal(project({ ...external, last_remote_upload_succeeded: false }).lastRemoteAttempt, "failed");
+  const caughtUp = project({ ...external, externally_saved_through: 20, external_pending_records: 0,
+    last_remote_upload_succeeded: false });
+  assert.equal(caughtUp.status, "reported_caught_up");
+  assert.equal(caughtUp.lastRemoteAttempt, "failed");
+  for (const invalid of [{ external_pending_records: 2 }, { external_pending_records: -1 },
+    { externally_saved_through: 21 }, { locally_recorded_through: Number.MAX_SAFE_INTEGER + 1 },
+    { last_remote_upload_succeeded: "yes" }]) {
+    const result = project({ ...external, ...invalid });
+    assert.equal(result.status, "inconsistent");
+    assert.equal(result.pendingExternal, null);
+  }
+  assert.equal(project({ ...external, external_pending_records: undefined }).status, "unknown");
+  assert.equal(project({ ...external, last_remote_upload_succeeded: undefined }).lastRemoteAttempt, "unknown");
+  assert.equal(project(null).status, "unknown");
+});
+
 test("session receipts preserve matching request IDs and reject mismatched keys", async (t) => {
   const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
   const row = { request_id: "first", command: "enqueue", state: "queued", input: {} };

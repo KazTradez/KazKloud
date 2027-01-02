@@ -221,6 +221,53 @@ export function projectDashboardCoverage(snapshot: unknown, nowMs: number): Dash
   return { schema: "v1", sessions: dashboardSessions(payload), resourceSample: dashboardResourceSample(payload, nowMs) };
 }
 
+/** Passive interpretation of the explicit saved-history fields. Legacy
+ * counters do not establish that an external upload is configured. */
+export type HistorySavingCoverage = {
+  mode: "local_only" | "external" | "unknown";
+  status: "local_only" | "reported_caught_up" | "reported_pending" | "unknown" | "inconsistent";
+  localThrough: number | null;
+  externalThrough: number | null;
+  pendingExternal: number | null;
+  lastRemoteAttempt: "succeeded" | "failed" | "not_attempted" | "unknown" | "not_applicable";
+};
+
+/** Accept the saving object already returned by health() or a command.
+ * Acknowledged sequence counters are not independent backup verification. */
+export function projectHistorySaving(value: unknown): HistorySavingCoverage {
+  const row = dashboardObject(value);
+  const mode = row?.history_mode === "local_only" || row?.history_mode === "external"
+    ? row.history_mode : "unknown";
+  const localThrough = dashboardCount(row?.locally_recorded_through);
+  const result: HistorySavingCoverage = {
+    mode, status: "unknown", localThrough, externalThrough: null,
+    pendingExternal: null, lastRemoteAttempt: "unknown",
+  };
+  if (!row || mode === "unknown") return result;
+  if (mode === "local_only") {
+    if (row.external_pending_records != null || row.last_remote_upload_succeeded != null)
+      return { ...result, status: "inconsistent" };
+    return { ...result, status: "local_only", lastRemoteAttempt: "not_applicable" };
+  }
+  const externalThrough = dashboardCount(row.externally_saved_through);
+  const pending = dashboardCount(row.external_pending_records);
+  const attempt = row.last_remote_upload_succeeded;
+  if ((row.locally_recorded_through != null && localThrough === null) ||
+      (row.externally_saved_through != null && externalThrough === null) ||
+      (row.external_pending_records != null && pending === null) ||
+      (attempt != null && typeof attempt !== "boolean") ||
+      (localThrough !== null && externalThrough !== null &&
+        (externalThrough > localThrough ||
+          (pending !== null && pending !== localThrough - externalThrough))))
+    return { ...result, status: "inconsistent" };
+  const lastRemoteAttempt = attempt === true ? "succeeded" : attempt === false ? "failed"
+    : attempt === null ? "not_attempted" : "unknown";
+  if (localThrough === null || externalThrough === null || pending === null)
+    return { ...result, lastRemoteAttempt };
+  return { ...result, externalThrough, pendingExternal: pending, lastRemoteAttempt,
+    status: pending === 0 ? "reported_caught_up" : "reported_pending" };
+}
+
 const rejectionMessages: Record<string, string> = {
   cursor_auth_required: "Connect your Cursor account to use Cursor in Cloud. Your prompt is saved.",
   cursor_auth_unavailable: "Could not verify the cloud Cursor account. Check the connection and try again.",
