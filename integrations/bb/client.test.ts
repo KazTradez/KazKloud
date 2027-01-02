@@ -671,6 +671,30 @@ test("saved history coverage separates configuration, acknowledgement and call o
   assert.equal(project(null).status, "unknown");
 });
 
+test("rejects duplicate queue order before a command reaches Core", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("fixture must not be called"); });
+  await assert.rejects(async () => client.reorder("s1", "move", ["p1", "p1"]), /Duplicate Cloudroom queue request ID/);
+  assert.equal(calls, 0);
+});
+
+test("a session snapshot never exposes duplicate actionable queue entries", async (t) => {
+  const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
+  let queue = ["p2", "p1"];
+  const receipts = Object.fromEntries(["p1", "p2"].map(id => [id, {
+    request_id: id, command: "prompt", state: "accepted", input: {},
+  }]));
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    session: { ...snapshot(0).session, receipts, queue },
+  }));
+  assert.deepEqual((await client.session("s1")).queue, ["p2", "p1"]);
+  queue = ["p2", "p1", "p2"];
+  await assert.rejects(client.session("s1"), /Duplicate Cloudroom queue request ID/);
+  queue = [];
+  assert.deepEqual((await client.session("s1")).queue, []);
+});
+
 test("session receipts preserve matching request IDs and reject mismatched keys", async (t) => {
   const client = new CloudroomClient({ url: "https://example.invalid", token: "fixture" });
   const row = { request_id: "first", command: "enqueue", state: "queued", input: {} };

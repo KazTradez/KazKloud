@@ -950,10 +950,13 @@ export class CloudroomClient {
   }
 
   reorder(sessionId: string, id: string, order: string[]) {
+    const ids = order.map(requestId);
+    if (new Set(ids).size !== ids.length)
+      throw new CloudroomError("Duplicate Cloudroom queue request ID");
     return this.#command(
       `${sessionPath(sessionId)}/reorder`,
       "reorder",
-      { request_id: id, order: order.map(requestId) },
+      { request_id: id, order: ids },
       sessionId,
     );
   }
@@ -1119,6 +1122,10 @@ export class CloudroomClient {
     }
     if (!Array.isArray(value.queue))
       throw new CloudroomError("Invalid Cloudroom queue");
+    // An actionable queue cannot contain two copies of the same request.
+    const queue = value.queue.map(text);
+    if (new Set(queue).size !== queue.length)
+      throw new CloudroomError("Duplicate Cloudroom queue request ID");
     return {
       session_id: sessionId,
       harness: value.harness,
@@ -1127,7 +1134,7 @@ export class CloudroomClient {
       current_request:
         value.current_request === null ? null : text(value.current_request),
       last_sequence: sequence(value.last_sequence),
-      queue: value.queue.map(text),
+      queue,
       receipts: Object.fromEntries(
         Object.entries(object(value.receipts)).map(([id, item]) => {
           const parsed = receipt(item);
